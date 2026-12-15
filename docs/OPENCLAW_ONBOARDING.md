@@ -100,12 +100,12 @@ openclaw agents bind nightpay telegram <chat_id>
 
 ## Path B: release CLI + Fragment Merge
 
-Use this when you want skill files in a specific workspace directory. Install CLI 0.5.2 from the GitHub release, then init. `npm install -g nightpay` is correct after npmjs shows that version.
+Use this when you want skill files in a specific workspace directory. Install CLI 0.6.0 from the GitHub release, then init. `npm install -g nightpay` is correct after npmjs shows that version.
 
 ```bash
 # 1. Install skill files into your workspace
 cd ~/.openclaw/workspace-<agent>
-npm install -g https://github.com/nightpay/nightpay/releases/download/v0.5.2/nightpay-0.5.2.tgz
+npm install -g https://github.com/nightpay/nightpay/releases/download/v0.6.0/nightpay-0.6.0.tgz
 nightpay init
 # -> Creates ./skills/nightpay/
 

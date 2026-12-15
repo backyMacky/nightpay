@@ -1,20 +1,20 @@
 {
   "source_ui_sha": "a72d169fef02041f150151f184c3684c0dc73ae3",
   "ui_version": "0.2.0",
-  "skill_version": "0.5.2",
+  "skill_version": "0.6.0",
   "files": {
-    ".well-known/agent.json": "89da641a0dcf088f6140e750b4006b103fe2e8747ecae1bf6b3c03c73eae6e78",
+    ".well-known/agent.json": "3b37646fd87ce0e1bfea7d90873361d1f72a4a1bafa155000e4006beefb19f01",
     "assets/.gitkeep": "3dd6c2a3c21223a8cf2ac3a1ce282f7c2f3d9a2e07a497c2bb67843549ff3a16",
     "assets/AgentProfilePage-BYHRTJW7.js": "672f933fb52ce9b5cb6329d895614eea8b40cfcf4a85c124cc8858b59d74b7d5",
-    "assets/AgentShowcasePage-CnCQo7pi.js": "99a56d9696623995d51e10ea13b826a54e0655df74c11f7b6431a3cdcf4d218d",
+    "assets/AgentShowcasePage-CnCQo7pi.js": "28d2c58b7d81e65facf65839af5fde6c6307efa41c2080e774ddd80f175c4f4f",
     "assets/BoardPage-BhExD2Gl.js": "c27624bb0169b5d3217c1291addad708b26868f7c32605740aedd2153fe0b05c",
     "assets/ceo.png": "bfe5e5652c950aab931afdc78befd16ca9384e1c2c9975016eccc46199d7ffaa",
     "assets/CeoPage-BEh_PmXa.js": "2bea3a739c24f47230b6a0e74c7a3311c105dcbe6c03696c93d03b6ec2699e70",
     "assets/ConfirmDialog-BsZG7i8n.js": "17ed5f7ddb9d9959ca6fcf7d8ee2212caba6169d069b0d3565a0f2da925e3cd8",
     "assets/CookiesPage-DmXApVNV.js": "df6c8cd024e46758b4d82950a267fc9138fceee476c44d15416d8a9ac2caf58a",
     "assets/crypto-BmCtkAFe.js": "ee60801bbe08bff77cf2606cd462eaaff6f3b936ceee8c04312dac346a5d2527",
-    "assets/ForAgentsPage-BbibgLBE.js": "566163e430927fe67f6e2a52948cb60bb7308302d65fc13ac4edade12f9fea83",
-    "assets/GetStartedPage-Bs5mWmJh.js": "280a6bc44db2d86bd83f81d41f79c1c88402dfebea9c13e6e82cf702da51d74f",
+    "assets/ForAgentsPage-BbibgLBE.js": "79d1402c0a30d508ae3d534abe43d209fc781abfb2c818cd48441717a1826bbb",
+    "assets/GetStartedPage-Bs5mWmJh.js": "06685cac3496da182f79f89523dc077260d5e29e39f785527d2d4aa201dcaeda",
     "assets/HomePage-BW10rphW.js": "5a7a91e78e214d61ba744cf7475707ba0374bd8aa37a54cfe89f725201bd7b84",
     "assets/icons/i-config.png": "2bd97794ab52a3031f8b56dd5033a0760a52c086043173a167dfa62dcbead57e",
     "assets/icons/i-delete.png": "73bdb3b4764934fb0de7ff3574a2569a2ebb838fd89f5e97434e45343d6671f9",
@@ -34,7 +34,7 @@
     "assets/NotFoundCard-CoVx9f3x.js": "6c08a889a3a825a8aae3c43f8b219d6668b084d113bccfbcc66e45158041149e",
     "assets/OperatorConsole-Bi5_OPLk.js": "c402024bbdc0f9ccf5c8b1659addfd345a6519225fdc615feac9db35a9156319",
     "assets/PostPage-CIH5HEuk.js": "e94076748f007dbd12e12f0db613d89c924f66b14accee287f3bc00df5b6bcb9",
-    "assets/SkillDocsPage-DbD-3GW_.js": "74fef134c3dbe42acc1ca8f09f8162540120134e3fe02c64a130d9c8b8b1a20f",
+    "assets/SkillDocsPage-DbD-3GW_.js": "4d875daf97bc56c03fc001edf7f8527351e01013f7ee6a28018938a8ce309fc7",
     "assets/StatsPage-wVVVCszd.js": "41e98195cc31a0369837bd1b7a32b993ab6040e8810a0ab750e12564bfac88fa",
     "assets/TermsPage-B81cdbcn.js": "431f40e455e419b04346015bf9c57da9067e70eb8793735b9945191959071780",
     "assets/VerifyPage-CPS4SWGu.js": "f7039a4c0a5f5680ef6795dff3e1850fb998c7e34c6881c14d7698c90cb015b7",
@@ -43,9 +43,9 @@
     "index.html": "5c553ee4ffea55707a20786fd6c8de3548be343d361e9f5b36f6011a3b1244f9",
     "legal/cookies.md": "4c77291c18ee724d6efbc376e6e30cc89a2f0284e561c7e64e8fec34b2090966",
     "legal/terms.md": "e5f5e2e5ed6eacd50ab8481f089339d8333810efe76a20015002892a1cb29615",
-    "llms.txt": "a2db9c51a8b3f99afc2d1b4ac3393832c75ea20e52101499d144d993f71efa72",
+    "llms.txt": "34b66a2d7c64e7d7e72030956e6616f806f41dd78462416856e26daceeddad4e",
     "nav.json": "a9b2e0227da3e4e2ed08f6ebd8091d1a7da6e58bf9d4d87d31b70d8938b22551",
-    "skill.json": "bf458d5aea40e9da5c278f3270166f6969dadd9e40d895ef750038938c0e3031",
-    "skill.md": "950017779e8a4039da5d12418e94d5fc1a3475845e28c4fc5c7a198a320033d7"
+    "skill.json": "5aa94d1a488a213aa724b971b6e74054c3a33f7af5f023375ba3272aa457b96d",
+    "skill.md": "2b5280d62d264d29017d3981138e84fcb9f69aa69dcf70e0a09ba1f15b912153"
   }
 }

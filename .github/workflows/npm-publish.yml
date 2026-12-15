@@ -82,12 +82,16 @@ jobs:
       - name: Validate distributed code
         run: |
           npm ci
+          npm ci --prefix x402
           python -m pip install cryptography==50.0.1
           python -m py_compile nightpay_sdk.py
           python test/marketplace.py
           python test/masumi-transport.py
           node test/mcp-discovery.mjs
           node test/pack-cli.mjs
+          npm --prefix x402 test
+          bash test/x402-gate.sh
+          bash test/action-governance.sh
 
       - name: Pack release tarball
         if: startsWith(github.ref, 'refs/tags/') && inputs.verify_only != true

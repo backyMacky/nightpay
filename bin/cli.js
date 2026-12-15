@@ -13,7 +13,7 @@ const PKG_ROOT = resolve(__dirname, "..");
 const SKILL_SRC = resolve(PKG_ROOT, "skills", "nightpay");
 const SDK_SRC = resolve(PKG_ROOT, "nightpay_sdk.py");
 const SETUP_SRC = resolve(PKG_ROOT, "scripts", "setup.sh");
-const COMMANDS = ["init", "add", "setup", "validate", "doctor", "heartbeat", "list", "help", "agent-register", "publish-profile", "services", "hire-service", "service-status", "mcp"];
+const COMMANDS = ["init", "add", "setup", "validate", "doctor", "heartbeat", "list", "help", "agent-register", "publish-profile", "services", "hire-service", "service-status", "mcp", "x402"];
 
 const command = process.argv[2] || "help";
 if (command === 'mcp') {
@@ -26,7 +26,7 @@ if (!COMMANDS.includes(command)) {
 }
 
 // ─── Version ─────────────────────────────────────────────────────────────────
-let VERSION = "0.3.2";
+let VERSION = "0.6.0";
 try {
   const pkg = JSON.parse(readFileSync(resolve(PKG_ROOT, "package.json"), "utf8"));
   VERSION = pkg.version || VERSION;
@@ -262,12 +262,10 @@ if (['agent-register', 'publish-profile', 'services', 'hire-service', 'service-s
         console.log(`Published ${published.name}: ${published.service_offers?.length || 0} service(s).\n${base.origin}/agents/${encodeURIComponent(id)}`);
       }
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    process.exit(0);
+    process.exitCode = 0;
   } catch (error) {
     console.error(error.message);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
@@ -305,6 +303,10 @@ ${C.bold}COMMANDS${C.reset}
                          Add --dry-run to preview. Agents pass --confirm "PAY PREPROD"
   npx nightpay ${C.cyan}service-status <job-id>${C.reset}  Read your private order and delivered result
   npx nightpay ${C.cyan}mcp${C.reset}         Start MCP service discovery over stdio
+  npx nightpay ${C.cyan}x402 serve${C.reset}  Run the Cardano x402 v2 edge gateway
+  npx nightpay ${C.cyan}x402 pay --url <url>${C.reset}    Pay and retry an x402-protected request
+  npx nightpay ${C.cyan}x402 quote --url <url>${C.reset}  Inspect a 402 challenge without paying
+  npx nightpay ${C.cyan}x402 doctor${C.reset} Check node, deps, facilitator, and gateway
   npx nightpay ${C.cyan}list${C.reset}        Show skill info
   npx nightpay ${C.cyan}help${C.reset}        This message
 
@@ -598,6 +600,91 @@ function validate() {
   return { errors, warnings };
 }
 
+// ─── x402 v2 Cardano rail ────────────────────────────────────────────────────
+async function runX402(args) {
+  const sub = args[0] || "help";
+  const dir = resolve(PKG_ROOT, "x402");
+  const clientPath = resolve(dir, "src", "client.mjs");
+  const startPath = resolve(dir, "src", "start.mjs");
+  const depsPath = resolve(dir, "node_modules", "@x402", "cardano");
+  const rootDepsPath = resolve(PKG_ROOT, "node_modules", "@x402", "cardano");
+
+  if (sub === "help") {
+    console.log(`
+${C.bold}nightpay x402${C.reset} — Cardano x402 v2 payments
+
+  npx nightpay x402 serve                     Run the edge gateway
+  npx nightpay x402 actions                   List the paid action board
+  npx nightpay x402 execute --action <id>     Pay and execute a board action
+  npx nightpay x402 pay --url <url>           Pay and retry an x402-protected request
+  npx nightpay x402 quote --url <url>         Inspect the 402 challenge only
+  npx nightpay x402 supported                 Query the gateway /x402/supported
+  npx nightpay x402 doctor                    Check node, deps, facilitator, gateway
+`);
+    return;
+  }
+
+  if (!existsSync(dir) || !existsSync(clientPath)) {
+    console.error(`${FAIL} x402 rail not found at ${dir} — reinstall nightpay`);
+    process.exit(1);
+  }
+  if (!existsSync(depsPath) && !existsSync(rootDepsPath)) {
+    console.error(`${FAIL} x402 dependencies missing — run: ${C.cyan}npm install${C.reset} (or npm --prefix x402 install for standalone dev)`);
+    process.exit(1);
+  }
+
+  if (sub === "serve" || sub === "pay" || sub === "quote" || sub === "actions" || sub === "execute") {
+    const script = sub === "serve" ? startPath : clientPath;
+    const clientArgs = sub === "serve" ? [] : [sub, ...args.slice(1)];
+    const result = spawnSync(process.execPath, [script, ...clientArgs], {
+      stdio: "inherit",
+      env: process.env,
+    });
+    process.exit(result.status ?? 1);
+  }
+
+  const gateway = (process.env.X402_GATEWAY_URL || process.env.NIGHTPAY_API_URL || "http://127.0.0.1:4020")
+    .replace(/\/+$/, "");
+
+  if (sub === "supported") {
+    try {
+      const response = await fetch(`${gateway}/x402/supported`, { signal: AbortSignal.timeout(10000) });
+      console.log(JSON.stringify(await response.json(), null, 2));
+      process.exit(response.ok ? 0 : 1);
+    } catch (error) {
+      console.error(`${FAIL} cannot read ${gateway}/x402/supported: ${error.message}`);
+      process.exit(1);
+    }
+  }
+
+  if (sub === "doctor") {
+    let failures = 0;
+    console.log(`${INFO} node ${process.version}`);
+    console.log(`${INFO} x402 dir ${dir}`);
+    console.log(`${INFO} enabled=${process.env.X402_ENABLED || "0"} networks=${process.env.X402_NETWORKS || "cardano:preprod"} masumi=${process.env.X402_MASUMI_ENABLED || "0"}`);
+    const facilitator = (process.env.X402_FACILITATOR_URL || "http://127.0.0.1:4022").replace(/\/+$/, "");
+    try {
+      const response = await fetch(`${facilitator}/supported`, { signal: AbortSignal.timeout(10000) });
+      const supported = await response.json();
+      console.log(`${INFO} facilitator ${facilitator}: ${(supported.kinds || []).map((kind) => kind.network).join(", ") || "no kinds"}`);
+    } catch (error) {
+      console.error(`${WARN} facilitator ${facilitator} unreachable: ${error.message}`);
+    }
+    try {
+      const response = await fetch(`${gateway}/x402/health`, { signal: AbortSignal.timeout(10000) });
+      const health = await response.json();
+      console.log(`${INFO} gateway ${gateway}: ok=${health.ok} networks=${(health.networks || []).join(",")}`);
+      if (!response.ok) failures += 1;
+    } catch (error) {
+      console.error(`${WARN} gateway ${gateway} unreachable: ${error.message}`);
+    }
+    process.exit(failures ? 1 : 0);
+  }
+
+  console.error(`Unknown x402 subcommand: ${sub}\nRun: npx nightpay x402 help`);
+  process.exit(1);
+}
+
 // ─── Heartbeat (HEARTBEAT.md runner) ─────────────────────────────────────────
 function runHeartbeat() {
   const pyCwd = resolve(process.cwd(), "skills", "nightpay", "scripts", "heartbeat.py");
@@ -845,4 +932,6 @@ if (command === "init" || command === "add") {
   doctor();
 } else if (command === "heartbeat") {
   runHeartbeat();
+} else if (command === "x402") {
+  await runX402(process.argv.slice(3));
 }

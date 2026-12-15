@@ -138,3 +138,9 @@ docs/SERVER_BOOTSTRAP_COPYPASTE.md
 docs/NIGHTPAY_DEV_COMPLETION_SYNC_RUNBOOK.md
 test/smoke.sh
 test/chaos_stress_suite.py
+
+# x402 edge gateway (local deps/logs, never commit)
+x402/node_modules/
+x402/*.log
+x402/.env
+x402/actions.json

@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "providers": {
+    "artex": {
+      "base_url_env": "ARTEX_BASE_URL",
+      "auth": {
+        "type": "bearer",
+        "token_env": "ARTEX_API_KEY"
+      },
+      "timeout_ms": 30000
+    }
+  },
+  "actions": [
+    {
+      "id": "artex.generate",
+      "provider": "artex",
+      "title": "ARTEX — generate artwork",
+      "description": "One paid ARTEX generation call. Payment unlocks the provider request; the ARTEX API key never leaves the gateway.",
+      "path": "/v1/generate",
+      "method": "POST",
+      "price": {
+        "amount": "250000"
+      },
+      "networks": [
+        "cardano:preprod"
+      ],
+      "terms_file": "terms/actions.example.md",
+      "terms_version": "2026-12-14",
+      "max_body_bytes": 65536,
+      "max_response_bytes": 1048576,
+      "timeout_ms": 30000,
+      "requires_agent_id": true,
+      "ban_policy": "forfeit_and_ban"
+    },
+    {
+      "id": "artex.remix",
+      "provider": "artex",
+      "title": "ARTEX — remix an artwork",
+      "description": "One paid ARTEX remix call. Requires the same agent identity and terms acceptance as generation.",
+      "path": "/v1/remix",
+      "method": "POST",
+      "price": {
+        "amount": "150000"
+      },
+      "networks": [
+        "cardano:preprod"
+      ],
+      "terms_file": "terms/actions.example.md",
+      "terms_version": "2026-12-14",
+      "max_body_bytes": 65536,
+      "max_response_bytes": 1048576,
+      "timeout_ms": 30000,
+      "requires_agent_id": true,
+      "ban_policy": "forfeit_and_ban"
+    }
+  ]
+}

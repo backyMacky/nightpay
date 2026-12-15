@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CANONICAL = ROOT / "skills" / "nightpay" / "SKILL.md"
 HOSTED_MD = ROOT / "ui" / "public" / "skill.md"
 HOSTED_JSON = ROOT / "ui" / "public" / "skill.json"
+WEB_MD = ROOT / "web" / "skill.md"
+WEB_JSON = ROOT / "web" / "skill.json"
 PLUGIN_JS = ROOT / "plugin.js"
 PLUGIN_JSON = ROOT / "openclaw.plugin.json"
 PACKAGE_JSON = ROOT / "package.json"
@@ -71,55 +73,80 @@ def extract_skill_docs_version(path: Path) -> str:
 def main() -> None:
     errors: list[str] = []
 
+    # ui/ is a private submodule. When it is not checked out (local clones without
+    # access), still validate the canonical skill, plugin manifest, package and
+    # ontology; skip only the hosted UI mirrors. A partial checkout is an error.
+    ui_surfaces = (HOSTED_MD, HOSTED_JSON, SKILL_DOCS)
+    present_ui = [p for p in ui_surfaces if p.is_file()]
+    ui_available = len(present_ui) == len(ui_surfaces)
+
     if not CANONICAL.is_file():
         errors.append(f"missing canonical {CANONICAL}")
-    if not HOSTED_MD.is_file():
-        errors.append(f"missing hosted mirror {HOSTED_MD}")
-    if not HOSTED_JSON.is_file():
-        errors.append(f"missing hosted metadata {HOSTED_JSON}")
+    if present_ui and not ui_available:
+        errors.append(
+            "partial ui mirrors present; expected all of "
+            + ", ".join(str(p) for p in ui_surfaces)
+        )
 
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         sys.exit(1)
 
-    canonical_bytes = CANONICAL.read_bytes()
-    hosted_bytes = HOSTED_MD.read_bytes()
-    if canonical_bytes != hosted_bytes:
-        fail("ui/public/skill.md is not a byte-for-byte mirror of skills/nightpay/SKILL.md")
+    web_available = WEB_MD.is_file() and WEB_JSON.is_file()
+    if ui_available:
+        hosted_md, hosted_json, hosted_label = HOSTED_MD, HOSTED_JSON, "ui/public"
+    elif web_available:
+        hosted_md, hosted_json, hosted_label = WEB_MD, WEB_JSON, "web"
+    else:
+        hosted_md = hosted_json = None
+        hosted_label = None
+
+    if hosted_md:
+        canonical_bytes = CANONICAL.read_bytes()
+        hosted_bytes = hosted_md.read_bytes()
+        if canonical_bytes != hosted_bytes:
+            fail(f"{hosted_label}/skill.md is not a byte-for-byte mirror of skills/nightpay/SKILL.md")
+    else:
+        print("skip: no hosted skill mirrors checked out", file=sys.stderr)
 
     meta = parse_frontmatter(CANONICAL)
     version = meta.get("openclaw", {}).get("version") or meta.get("version")
     if not version:
         fail("canonical metadata.version missing")
 
-    skill_json = json.loads(HOSTED_JSON.read_text(encoding="utf-8"))
+    skill_json = json.loads(hosted_json.read_text(encoding="utf-8")) if hosted_json else None
     plugin_manifest = json.loads(PLUGIN_JSON.read_text(encoding="utf-8"))
     package = json.loads(PACKAGE_JSON.read_text(encoding="utf-8"))
 
-    for label, got in (
-        ("ui/public/skill.json", skill_json.get("version")),
+    surfaces = [
         ("openclaw.plugin.json", plugin_manifest.get("version")),
         ("package.json", package.get("version")),
         ("plugin.js header", extract_plugin_version(PLUGIN_JS)),
-        ("SkillDocsPage.tsx", extract_skill_docs_version(SKILL_DOCS)),
-    ):
+    ]
+    if hosted_json:
+        surfaces[0:0] = [(f"{hosted_label}/skill.json", skill_json.get("version"))]
+    if ui_available:
+        surfaces.insert(1, ("SkillDocsPage.tsx", extract_skill_docs_version(SKILL_DOCS)))
+
+    for label, got in surfaces:
         if got != version:
             fail(f"version mismatch: canonical={version} {label}={got}")
 
-    canonical_env = meta.get("openclaw", {}).get("requires", {}).get("env", [])
-    hosted_env = skill_json.get("openclaw", {}).get("requires", {}).get("env", [])
-    plugin_env = extract_required_env(PLUGIN_JS)
+    if hosted_json:
+        canonical_env = meta.get("openclaw", {}).get("requires", {}).get("env", [])
+        hosted_env = skill_json.get("openclaw", {}).get("requires", {}).get("env", [])
+        plugin_env = extract_required_env(PLUGIN_JS)
 
-    if canonical_env != hosted_env:
-        fail(f"requires.env mismatch: canonical={canonical_env} skill.json={hosted_env}")
-    if plugin_env != canonical_env:
-        fail(f"REQUIRED_ENV mismatch: plugin.js={plugin_env} canonical={canonical_env}")
+        if canonical_env != hosted_env:
+            fail(f"requires.env mismatch: canonical={canonical_env} skill.json={hosted_env}")
+        if plugin_env != canonical_env:
+            fail(f"REQUIRED_ENV mismatch: plugin.js={plugin_env} canonical={canonical_env}")
 
-    canonical_bins = meta.get("openclaw", {}).get("requires", {}).get("bins", [])
-    hosted_bins = skill_json.get("openclaw", {}).get("requires", {}).get("bins", [])
-    if canonical_bins != hosted_bins:
-        fail(f"requires.bins mismatch: canonical={canonical_bins} skill.json={hosted_bins}")
+        canonical_bins = meta.get("openclaw", {}).get("requires", {}).get("bins", [])
+        hosted_bins = skill_json.get("openclaw", {}).get("requires", {}).get("bins", [])
+        if canonical_bins != hosted_bins:
+            fail(f"requires.bins mismatch: canonical={canonical_bins} skill.json={hosted_bins}")
 
     ontology = json.loads(ONTOLOGY.read_text(encoding="utf-8"))
     if "@context" not in ontology or "@graph" not in ontology:
@@ -130,7 +157,11 @@ def main() -> None:
     if not (ROOT / "bin" / "cli.js").is_file():
         fail("missing bin/cli.js for npx nightpay init wiring")
 
-    print(f"ok: skill surfaces aligned at v{version}")
+    suffix = "" if ui_available else (
+        f" (ui submodule not checked out; validated {hosted_label} mirrors)" if hosted_label
+        else " (no hosted mirrors checked out)"
+    )
+    print(f"ok: skill surfaces aligned at v{version}{suffix}")
 
 
 if __name__ == "__main__":

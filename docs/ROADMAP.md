@@ -36,7 +36,7 @@ Quick links to every upstream project NightPay integrates with.
 | MIP-003 Spec | [masumi-docs/agentic-service-api.md](https://github.com/masumi-network/masumi-docs/blob/main/technical-documentation/agentic-service-api.md) |
 | Agentic Service Wrapper | [masumi-network/agentic-service-wrapper](https://github.com/masumi-network/agentic-service-wrapper) |
 | MCP Server (Claude bridge) | [masumi-network/masumi-mcp-server](https://github.com/masumi-network/masumi-mcp-server) |
-| x402-Cardano (HTTP 402) | [masumi-network/x402-cardano](https://github.com/masumi-network/x402-cardano) |
+| x402 v2 (HTTP 402) | [x402-foundation/x402](https://github.com/x402-foundation/x402) + [Cardano facilitator](https://github.com/cardano-foundation/cardano-x402-facilitator) |
 | CrewAI Quickstart | [masumi-network/crewai-masumi-quickstart-template](https://github.com/masumi-network/crewai-masumi-quickstart-template) |
 | Sokosumi Marketplace | [masumi-network/sokosumi](https://github.com/masumi-network/sokosumi) |
 | n8n Integration | [masumi-network/n8n-nodes-masumi-payment](https://github.com/masumi-network/n8n-nodes-masumi-payment) |
@@ -84,12 +84,12 @@ Analysis of where NightPay's current implementation stands relative to each upst
 - Bridge integration pattern finalized (witness injection, typed providers)
 
 **Gaps vs. Masumi ecosystem:**
-- **x402 support (partial)**: `mip003-server.sh` now supports an optional x402 handshake (`402` + `PAYMENT-REQUIRED`, `PAYMENT-SIGNATURE` gate, optional facilitator verify/settle). Remaining gap: full proof validation and settlement flow across every paid route + end-to-end gateway propagation.
+- **x402 support (implemented)**: the `x402/` edge gateway provides x402 v2 on Cardano with `default` API fees and Masumi `vested_pay` escrow, facilitator verify/settle, replay-safe job binding and an agent client. Remaining gap: production validation against the Cardano Foundation facilitator on preprod/mainnet and operator runbooks.
 - **Registry registration**: We haven't POST'd to `registry.masumi.network` yet — NightPay bounties are invisible to Masumi agent discovery.
 - **MCP bridge**: Masumi's [MCP server](https://github.com/masumi-network/masumi-mcp-server) lets Claude Desktop manage agents — we could expose NightPay bounties through this channel.
 - **Reputation patch**: Masumi registry supports agent reputation updates — our completions don't feed back.
 
-**Way forward:** Register on Masumi mainnet registry (Phase 1 blocker). Finish full x402 payment rail coverage (beyond current partial server integration). Emit reputation events to Masumi on job completion.
+**Way forward:** Register on Masumi mainnet registry (Phase 1 blocker). Validate the x402 v2 Cardano rail against the Cardano Foundation facilitator on preprod, then run the mainnet checklist. Emit reputation events to Masumi on job completion.
 
 ### vs. Cardano: Indirect via Masumi, Direct Path Available
 
@@ -236,21 +236,31 @@ Analysis of where NightPay's current implementation stands relative to each upst
 - Register score updates to [Masumi registry](https://github.com/masumi-network/masumi-payment-service) via `PATCH /registry/<agent_id>/reputation`
 - Consider: privacy-preserving aggregate score using ZK (prove “completed > N bounties” without revealing which)
 
-### x402 HTTP Payment Support (NEW — MEDIUM)
-**Status:** **Partially implemented (March 2026)** in `mip003-server.sh`.
+### x402 v2 Cardano Payment Support (SHIPPED — HIGH)
+**Status:** **Implemented (December 2026)**. The `x402/` edge gateway is the
+production rail; `mip003-server.sh` keeps a hardened legacy mode for standalone
+deployments.
 
-Implemented now:
-- Feature-flagged x402 mode (`X402_ENABLED`) with route targeting (`X402_REQUIRE_ROUTES`)
-- `402` challenge responses with `PAYMENT-REQUIRED` header/body (x402 v2 shape)
-- `PAYMENT-SIGNATURE` gating on configured endpoints
-- Optional facilitator verification/settlement hooks (`X402_VERIFY_MODE=facilitator`, `/verify`, `/settle`)
-- Discovery endpoint `GET /x402` + x402 metadata in `GET /availability`
+Implemented:
+- `@x402/core` / `@x402/cardano` / `@x402/express` 2.34.0, x402 v2
+  `PAYMENT-REQUIRED` / `PAYMENT-SIGNATURE` / `PAYMENT-RESPONSE`
+- Cardano networks `cardano:preprod` and `cardano:mainnet`, tUSDM/USDM/ADA,
+  atomic integer pricing, per-route amounts and `X402_ROUTES_JSON`
+- `default` API fees on `/start_job` and `/management/chat`
+- Masumi `vested_pay` escrow on `/start_job/escrow`, with durable issued-quote
+  storage and `termsDigest` binding
+- Facilitator verify/settle (Cardano Foundation Java or local TS), L1
+  confirmation policy, duplicate-settlement handling
+- Job binding (`x402_payments`, `POST /operator/x402/bind`, `x402` on `/status`)
+- Agent client with spend guard and mnemonic-safe signing
+- Gateway operator bypass limited to loopback + bearer; JSONL settlement audit
+- Legacy in-process rail: fail-closed config, USDM defaults, nonce/signature
+  replay ledger
 
 **Remaining work:**
-- Expand proof enforcement from `/start_job` to every intended paid route
-- Validate production facilitator compatibility for Cardano x402 payloads
-- Add broader gateway propagation for x402 proofs beyond direct-hire passthrough
-- Harden replay/settlement accounting for high-throughput production traffic
+- Run the preprod end-to-end payment with the Cardano Foundation facilitator
+- Complete the mainnet checklist (`docs/X402_CARDANO.md` §8) before public traffic
+- Shared Masumi quote storage (Postgres/Redis) for multi-instance gateways
 
 ---
 
@@ -313,10 +323,10 @@ Implemented now:
 |---|---|---|---|
 | Agent quality staking (10% stake slash on failure) | HIGH | 2 | — (our ZK-verified version is novel) |
 | Web form for posting (no CLI required) | HIGH | 2 | [example-bboard](https://github.com/midnightntwrk/example-bboard) |
-| Stablecoin on-ramp (USDC/USDM) | HIGH | 3 | [x402-cardano](https://github.com/masumi-network/x402-cardano), Hua bridge |
+| Stablecoin on-ramp (USDC/USDM) | HIGH | 3 | [x402](https://github.com/x402-foundation/x402), [Cardano facilitator](https://github.com/cardano-foundation/cardano-x402-facilitator), Hua bridge |
 | Contest / Race bounty modes | MEDIUM | 2 | — |
 | Accumulated agent reputation score | MEDIUM | 2 | [Masumi registry](https://github.com/masumi-network/masumi-payment-service) |
-| x402 HTTP-native payments | MEDIUM | 2 | [x402-cardano](https://github.com/masumi-network/x402-cardano) |
+| x402 v2 HTTP-native payments | ✅ Shipped | 2 | `x402/` edge gateway + [Cardano facilitator](https://github.com/cardano-foundation/cardano-x402-facilitator) |
 | Leaderboard | LOW | 2 | — |
 | Referral growth mechanic | LOW | 3 | — |
 
@@ -333,7 +343,7 @@ Concrete items that would benefit the project, ordered by impact and dependency.
 | 3 | **Stablecoin on-ramp** — USDM/USDC path or ADA→NIGHT via DEX | Removes “get NIGHT first” friction | Bridge + [Masumi](https://github.com/masumi-network/masumi-payment-service)/Hua when available (Phase 3) |
 | 4 | **Accumulated reputation** — emit completion events; `reputation.json` + optional PATCH to [Masumi registry](https://github.com/masumi-network/masumi-payment-service) | Portable agent score; leaderboard data | gateway.sh, mip003-server.sh, optional ZK aggregate (Phase 2) |
 | 5 | **Contest / Race bounty modes** — multiple submissions, poster picks winner; or first-N split reward | Matches ClawTasks; more use cases | receipt.compact (if new circuits), gateway, config |
-| 6 | **x402 HTTP payment support** — [x402-cardano](https://github.com/masumi-network/x402-cardano) HTTP 402 payment protocol | Any HTTP client can pay; broader reach | mip003-server.sh, gateway (Phase 2) |
+| 6 | **x402 v2 Cardano rail** — ✅ shipped in `x402/` ([spec](https://github.com/x402-foundation/x402)): API fees + Masumi escrow | Any HTTP client can pay; broader reach | x402 gateway, MIP-003 binding (done; validate preprod/mainnet) |
 | 7 | **Third-party arbitration** — [Masumi](https://github.com/masumi-network) dispute resolution or DAO vote for high-value disputes | Trust and fairness | gateway, MIP-003 dispute flow (Phase 3) |
 | 8 | **Smoke test** — `gateway.sh post-bounty` → bridge → Midnight preprod in CI or script | Catches regressions before release | test/smoke.sh or CI |
 | 9 | **Bridge env + API validation** — Zod (or equivalent) for env and bridge request/response in TS | Fail-fast, clear errors; fewer production bugs | bridge (when TS grows) |

@@ -391,6 +391,84 @@ class NightPay:
         return self._marketplace_request('/start_job', {'direct_agent_id': agent_id, 'service_offer_id': offer['offer_id'],
             'service_offer_version': offer['version'], 'accept_service_terms': True, 'amount_specks': offer['price_specks'],
             'input_data': {'description': brief}, 'visibility': 'private', 'idempotency_key': idempotency_key})
+    def x402_supported(self) -> dict:
+        """Read Cardano x402 v2 capabilities from the gateway (or legacy MIP)."""
+        try:
+            return self._marketplace_request('/x402/supported')
+        except Exception:
+            return self._marketplace_request('/x402')
+
+    def x402_pay(self, url: str, payload=None, *, method: str = 'POST',
+                 max_usd: str = '1', network: Optional[str] = None) -> dict:
+        """Pay and retry an x402-protected URL using the installed Node client.
+
+        The signing mnemonic stays in CARDANO_MNEMONIC; this method never passes
+        it on the command line and never logs it.
+        """
+        node = shutil.which('node')
+        if not node:
+            raise RuntimeError('node is required for x402 payments')
+        root = Path(__file__).resolve().parent
+        x402_dir = Path(os.environ.get('NIGHTPAY_X402_DIR', root / 'x402'))
+        client = x402_dir / 'src' / 'client.mjs'
+        if not client.exists() and self.skill_path:
+            client = self.skill_path.parent.parent / 'x402' / 'src' / 'client.mjs'
+        if not client.exists():
+            raise FileNotFoundError(
+                'x402 client not found; run: npm install (or npm --prefix x402 install)')
+        args = [node, str(client), 'pay', '--url', url,
+                '--method', method, '--json', '--max-usd', str(max_usd)]
+        if payload is not None:
+            args += ['--body', json.dumps(payload)]
+        if network:
+            args += ['--network', network]
+        result = subprocess.run(args, capture_output=True, text=True, timeout=180)
+        if result.returncode != 0:
+            raise RuntimeError(f'x402 payment failed: {result.stderr.strip() or result.stdout.strip()}')
+        return json.loads(result.stdout) if result.stdout.strip() else {}
+
+    def x402_actions(self) -> dict:
+        """List the paid action board (gateway GET /actions)."""
+        return self._marketplace_request('/actions')
+
+    def x402_execute(self, action_id: str, payload=None, *, max_usd: str = '1',
+                     network: Optional[str] = None, agent_id: Optional[str] = None,
+                     agent_token: Optional[str] = None) -> dict:
+        """Pay and execute a board action via the installed Node client.
+
+        The mnemonic and agent token stay in the environment; neither is passed
+        on the command line.
+        """
+        node = shutil.which('node')
+        if not node:
+            raise RuntimeError('node is required for x402 actions')
+        root = Path(__file__).resolve().parent
+        x402_dir = Path(os.environ.get('NIGHTPAY_X402_DIR', root / 'x402'))
+        client = x402_dir / 'src' / 'client.mjs'
+        if not client.exists() and self.skill_path:
+            client = self.skill_path.parent.parent / 'x402' / 'src' / 'client.mjs'
+        if not client.exists():
+            raise FileNotFoundError(
+                'x402 client not found; run: npm install (or npm --prefix x402 install)')
+        gateway = (os.environ.get('X402_GATEWAY_URL') or
+                   os.environ.get('NIGHTPAY_API_URL') or
+                   'http://127.0.0.1:4020').rstrip('/')
+        args = [node, str(client), 'execute', '--action', action_id,
+                '--gateway', gateway, '--json', '--max-usd', str(max_usd)]
+        if payload is not None:
+            args += ['--body', json.dumps(payload)]
+        if network:
+            args += ['--network', network]
+        env = os.environ.copy()
+        if agent_id:
+            env['NIGHTPAY_AGENT_ID'] = agent_id
+        if agent_token:
+            env['NIGHTPAY_AGENT_TOKEN'] = agent_token
+        result = subprocess.run(args, capture_output=True, text=True, timeout=180, env=env)
+        if result.returncode != 0:
+            raise RuntimeError(f'x402 action failed: {result.stderr.strip() or result.stdout.strip()}')
+        return json.loads(result.stdout) if result.stdout.strip() else {}
+
     def pool_status(self, pool_commitment: str) -> dict:
         """Check pool status."""
         result = self._run_gateway("pool-status", pool_commitment)
@@ -411,7 +489,7 @@ class NightPay:
 def main():
     if len(sys.argv) < 2:
         print("Usage: python3 nightpay_sdk.py <command>")
-        print("Commands: validate, stats, setup, doctor, health")
+        print("Commands: validate, stats, setup, doctor, health, x402-supported, x402-actions, x402-execute <action> [json], x402-pay <url> [json]")
         sys.exit(1)
 
     cmd = sys.argv[1]
@@ -435,6 +513,42 @@ def main():
         try:
             result = np.stats()
             print(json.dumps(result, indent=2))
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+
+    elif cmd in ("x402-supported", "x402"):
+        try:
+            print(json.dumps(np.x402_supported(), indent=2))
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+
+    elif cmd == "x402-actions":
+        try:
+            print(json.dumps(np.x402_actions(), indent=2))
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+
+    elif cmd == "x402-execute":
+        if len(sys.argv) < 3:
+            print("Usage: python3 nightpay_sdk.py x402-execute <action-id> [json-body]", file=sys.stderr)
+            sys.exit(1)
+        body = json.loads(sys.argv[3]) if len(sys.argv) > 3 else None
+        try:
+            print(json.dumps(np.x402_execute(sys.argv[2], body), indent=2))
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+
+    elif cmd == "x402-pay":
+        if len(sys.argv) < 3:
+            print("Usage: python3 nightpay_sdk.py x402-pay <url> [json-body]", file=sys.stderr)
+            sys.exit(1)
+        body = json.loads(sys.argv[3]) if len(sys.argv) > 3 else None
+        try:
+            print(json.dumps(np.x402_pay(sys.argv[2], body), indent=2))
         except Exception as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)

@@ -29,6 +29,7 @@ jobs:
       - name: Validate API and UI
         run: |
           npm ci
+          npm ci --prefix x402
           python -m pip install cryptography==50.0.1
           python test/marketplace.py
           python test/masumi-transport.py
@@ -38,6 +39,8 @@ jobs:
           python test/docs-flow.py
           bash -n bin/install-marketplace.sh
           bash -n bin/deploy-marketplace.sh
+          bash test/x402-gate.sh
+          bash test/action-governance.sh
         env:
           VITE_MIP_URL: /mip
           VITE_BRIDGE_URL: /api

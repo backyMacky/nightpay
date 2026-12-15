@@ -8,8 +8,10 @@ RUN_DIR="${STATE_DIR}/run"
 LOG_DIR="${STATE_DIR}/logs"
 MIP_PID_FILE="${RUN_DIR}/mip003.pid"
 UI_PID_FILE="${RUN_DIR}/ui.pid"
+X402_PID_FILE="${RUN_DIR}/x402.pid"
 MIP_LOG_FILE="${LOG_DIR}/mip003.log"
 UI_LOG_FILE="${LOG_DIR}/ui.log"
+X402_LOG_FILE="${LOG_DIR}/x402.log"
 
 PYTHON_CMD=()
 
@@ -225,6 +227,12 @@ export BRIDGE_URL="http://localhost:4000"
 export NIGHTPAY_API_URL="http://localhost:\${MIP_PORT}"
 export BRIDGE_ADMIN_TOKEN="${bridge_admin_token}"
 export ALLOW_LOCAL_URLS="1"
+# x402 v2 Cardano edge gateway (optional; see docs/X402_CARDANO.md)
+export X402_ENABLED="0"
+export X402_PORT="4020"
+export X402_NETWORKS="cardano:preprod"
+export X402_FACILITATOR_URL="http://127.0.0.1:4022"
+export X402_GATEWAY_URL="http://localhost:\${X402_PORT}"
 EOF
 
   chmod 600 "$ENV_FILE" 2>/dev/null || true
@@ -255,6 +263,22 @@ start_cmd() {
     "$MIP_LOG_FILE" \
     bash "$ROOT_DIR/skills/nightpay/scripts/mip003-server.sh" "$mip_port"
 
+  local x402_enabled="${X402_ENABLED:-0}"
+  if [[ "$x402_enabled" == "1" ]]; then
+    if [[ -f "$ROOT_DIR/x402/src/start.mjs" && ( -d "$ROOT_DIR/x402/node_modules/@x402/cardano" || -d "$ROOT_DIR/node_modules/@x402/cardano" ) ]]; then
+      start_process \
+        "x402-gateway" \
+        "$X402_PID_FILE" \
+        "$X402_LOG_FILE" \
+        node "$ROOT_DIR/x402/src/start.mjs"
+    else
+      echo "WARN: x402 gateway/deps missing; run: npm install (or npm --prefix x402 install)"
+      rm -f "$X402_PID_FILE"
+    fi
+  else
+    rm -f "$X402_PID_FILE"
+  fi
+
   if [[ "$ui_enabled" == "1" ]]; then
     if [[ -f "$ui_package" ]]; then
       start_process \
@@ -273,6 +297,9 @@ start_cmd() {
 
   echo "logs:"
   echo "  $MIP_LOG_FILE"
+  if [[ "${X402_ENABLED:-0}" == "1" && -f "$ROOT_DIR/x402/src/start.mjs" ]]; then
+    echo "  $X402_LOG_FILE"
+  fi
   if [[ "$ui_enabled" == "1" && -f "$ui_package" ]]; then
     echo "  $UI_LOG_FILE"
   fi
@@ -280,6 +307,7 @@ start_cmd() {
 
 stop_cmd() {
   stop_pid "ui-dev-server" "$UI_PID_FILE"
+  stop_pid "x402-gateway" "$X402_PID_FILE"
   stop_pid "mip003-server" "$MIP_PID_FILE"
 }
 
@@ -288,6 +316,11 @@ status_cmd() {
     echo "mip003: running (pid $(cat "$MIP_PID_FILE"))"
   else
     echo "mip003: stopped"
+  fi
+  if is_pid_running "$X402_PID_FILE"; then
+    echo "x402: running (pid $(cat "$X402_PID_FILE"))"
+  else
+    echo "x402: stopped"
   fi
   if is_pid_running "$UI_PID_FILE"; then
     echo "ui: running (pid $(cat "$UI_PID_FILE"))"
@@ -334,6 +367,14 @@ doctor_cmd() {
       && pass "MIP endpoint: /input_schema" || fail "MIP endpoint: /input_schema"
     curl -fsS --max-time 5 "http://localhost:${mip_port}/ontology" >/dev/null \
       && pass "MIP endpoint: /ontology" || fail "MIP endpoint: /ontology"
+
+    if [[ "${X402_ENABLED:-0}" == "1" ]]; then
+      local x402_port="${X402_PORT:-4020}"
+      curl -fsS --max-time 5 "http://localhost:${x402_port}/x402/health" >/dev/null \
+        && pass "x402 gateway: /x402/health" || fail "x402 gateway: /x402/health"
+    else
+      pass "x402 gateway: skipped (X402_ENABLED=0)"
+    fi
 
     if [[ "$ui_enabled" != "1" ]]; then
       pass "UI endpoint: skipped (ENABLE_UI=$ui_enabled)"

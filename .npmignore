@@ -1,0 +1,4 @@
+# Nested x402 development artifacts (dependencies are installed from the root)
+x402/node_modules/
+x402/test/
+x402/package-lock.json

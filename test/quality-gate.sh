@@ -21,6 +21,8 @@ echo "root: $ROOT_DIR"
 run_step "Script sanity" "test/script-sanity.sh"
 run_step "Server sync CLI" "test/server-sync-start-args.sh"
 run_step "MIP-003 strict mode" "test/mip003-strict.sh"
+run_step "x402 edge gate" "test/x402-gate.sh"
+run_step "Action governance" "test/action-governance.sh"
 run_step "Smoke suite" "test/smoke.sh"
 run_step "Bridge runtime" "test/bridge-runtime.sh"
 

@@ -155,12 +155,64 @@ plaintext conversation history, agent logs, or LLM provider telemetry.
 
 ---
 
+## 5. x402 v2 / Cardano Payments
+
+**What we build:** an x402 v2 edge gateway (`x402/`) in front of MIP-003.
+API access fees use the `default` transfer; escrowed hires use the Masumi
+`vested_pay` transfer (`POST /start_job/escrow`). Settlement is on Cardano.
+
+**Always check before touching `x402/`, paid routes, or gateway payment code:**
+
+| Resource | URL | Use for |
+|---|---|---|
+| x402 docs | https://docs.x402.org | v2 headers, schemes, facilitator API |
+| x402 repo | https://github.com/x402-foundation/x402 | Spec and TypeScript/Python SDK |
+| Cardano exact scheme | https://docs.x402.org/schemes/exact | Cardano payload, nonce, settlement rules |
+| Network table | https://docs.x402.org/core-concepts/network-and-token-support | CAIP-2 IDs, USDM/tUSDM units |
+| Cardano facilitator | https://github.com/cardano-foundation/cardano-x402-facilitator | `/verify`, `/settle`, `/supported`, config |
+| Masumi examples | https://github.com/masumi-network/x402-cardano-examples | Masumi escrow patterns |
+
+**Key rules:**
+- SDK pins: `@x402/core`, `@x402/cardano`, `@x402/express` **2.34.0**; Node ≥ 22.
+- Networks: `cardano:preprod` (tUSDM), `cardano:mainnet` (USDM), `lovelace` for ADA.
+- Amounts are atomic integer strings; USDM has 6 decimals.
+- `PAYMENT-REQUIRED`, `PAYMENT-SIGNATURE`, `PAYMENT-RESPONSE` are base64 JSON.
+- The client builds and signs the transaction; the facilitator verifies and
+  broadcasts. The facilitator holds no keys.
+- Settlement is the `authorization` flow: verify before the handler, settle only
+  after a successful (< 400) upstream response.
+- Masumi quotes are single-network and bound by `termsDigest`; persist issued
+  quotes (`X402_MASUMI_STORAGE`) so paid retries survive restarts.
+- Fail closed: `X402_ENABLED=1` requires real payTo/asset per network and a
+  reachable facilitator. `X402_ALLOW_UNVERIFIED=1` is local-dev only.
+- Keep the gateway on loopback; expose only through Caddy (`api.*`). Keep MIP
+  (`8090`) and the facilitator (`4022`) private.
+- The gateway never logs or persists payment signatures, mnemonics, or the
+  operator token.
+- Mainnet requires explicit payTo/asset/facilitator configuration and the
+  checklist in `docs/X402_CARDANO.md` §8. There is no automatic switch.
+- Legacy in-process x402 in `mip003-server.sh` supports `default` only and is
+  deprecated for production; the edge gateway is the full rail.
+- Paid action board: the provider URL/credential stays in the gateway; clients
+  only see `/actions/<id>/execute`. The exact `terms_hash` and agent identity
+  are enforced before settlement. One-shot actions use `action_executions`, not
+  `jobs`. Violations ban hashed actor keys and can forfeit; never store raw
+  wallet/agent identifiers in ban rows.
+- Keep `X402_ACTIONS_BAN_FAIL_MODE=closed` unless you explicitly accept the
+  availability/abuse tradeoff.
+
+**Runbook:** `docs/X402_CARDANO.md`. Tests: `npm --prefix x402 test` and
+`bash test/x402-gate.sh`.
+
+---
+
 ## Project Conventions
 
 **File ownership:**
 - `receipt.compact` — ZK contract, touch carefully, run `compact fixup --check` then `compact fixup` after
 - `gateway.sh` — bounty lifecycle, main integration point between Masumi and Midnight
-- `mip003-server.sh` — MIP-003 HTTP server (Python inside bash), job lifecycle + idempotency
+- `mip003-server.sh` — MIP-003 HTTP server (Python inside bash), job lifecycle + idempotency + job-side x402 binding
+- `x402/` — x402 v2 Cardano edge gateway, client, facilitator helper, tests; see `docs/X402_CARDANO.md`
 - `heartbeat.py` / `heartbeat.sh` — OpenClaw HEARTBEAT.md runner (`npx nightpay heartbeat`); update with `HEARTBEAT.md` when checks change
 - `bridge/src/` — TypeScript SDK integration, follows example-bboard patterns (not example-counter — we have witnesses)
 - `SKILL.md` — agent discovery, strict format rules (see OpenClaw section above)
@@ -180,7 +232,7 @@ plaintext conversation history, agent logs, or LLM provider telemetry.
 - **Contest no-winner split flow:** run `gateway.sh split-unselected --dry-run` then without dry-run on schedule; targets contest jobs with `>=1` submission, `voting_ends_at` past `SPLIT_CONTEST_GRACE_HOURS` (default 168h = 7 days), and no winner selected. Operator fee is applied first; remainder accrues to operator; shares recorded under `result.settlement.split`
 - **Dispute flow:** `/dispute/<job_id>` is valid from `running`, `awaiting_approval`, and `multisig_pending` (job_token or operator signature required)
 - **High-value flow:** if `amount_specks >= MULTISIG_THRESHOLD_SPECKS`, job transitions to `multisig_pending` and requires multisig approval path before `complete`
-- **Ops routing flow:** keep ports `3333/8090/4000` private; expose only `80/443` and reverse-proxy subdomains via Caddy (`board.*`, `api.*`, `bridge.*`)
+- **Ops routing flow:** keep ports `3333/8090/4000/4020/4022` private; expose only `80/443` and reverse-proxy subdomains via Caddy (`board.*`, `api.*` -> x402 gateway `4020`, `bridge.*`)
 
 **Git/submodule workflow (required):**
 - This workspace has three repos: root `nightpay`, submodule `ui/`, submodule `bridge/`.
@@ -197,11 +249,12 @@ plaintext conversation history, agent logs, or LLM provider telemetry.
 
 **Before any release:**
 1. Run `bash test/smoke.sh` — tests run without Midnight/Masumi connectivity
-2. Run `compact-scanner scan skills/nightpay/contracts/receipt.compact`; record parser/scanner failures as unverified security gates and hold contract deployment
-3. Check `docs/ECOSYSTEM.md` refresh checklist
-4. Bump version in `package.json` and `SKILL.md` metadata together
-5. Run the official Python `skills-ref` validator using the uvx command above; no npm skills-ref package is published
-6. Run `npm publish` from repo root
+2. Run `npm --prefix x402 test` and `bash test/x402-gate.sh` — offline x402 v2/Cardano rail
+3. Run `compact-scanner scan skills/nightpay/contracts/receipt.compact`; record parser/scanner failures as unverified security gates and hold contract deployment
+4. Check `docs/ECOSYSTEM.md` refresh checklist
+5. Bump version in `package.json` and `SKILL.md` metadata together (and the web mirrors)
+6. Run the official Python `skills-ref` validator using the uvx command above; no npm skills-ref package is published
+7. Run `npm publish` from repo root
 
 **Stub mode (for agents running without bridge):** If `BRIDGE_URL` is not set, `gateway.sh` computes hashes locally and skips on-chain calls. All commands still work — they just don't submit to Midnight. `onChain: false` and `stub: true` appear in responses. This is expected in dev.
 
@@ -211,7 +264,10 @@ Canonical list and rationale: **`docs/architecture.md` § "Public vs private (wh
 **Never:**
 - Log or persist bounty descriptions in plaintext (classify-then-forget rule)
 - Store funder identity anywhere
-- Commit `WALLET_SEED`, `MASUMI_API_KEY`, `OPERATOR_SECRET_KEY`, or `JOB_TOKEN_SECRET`
+- Commit `WALLET_SEED`, `MASUMI_API_KEY`, `OPERATOR_SECRET_KEY`, `JOB_TOKEN_SECRET`, or `CARDANO_MNEMONIC`
+- Log `PAYMENT-SIGNATURE`, `PAYMENT-REQUIRED`, `CARDANO_MNEMONIC`, or operator tokens
+- Enable x402 with `X402_ALLOW_UNVERIFIED=1` or a placeholder `payTo` in production
+- Expose MIP-003 (`8090`) or the facilitator (`4022`) directly to the internet
 - Use Pluto-Eris proof code (migrated to BLS12-381 May 2025)
 - Deploy to `win32` without removing shell script dependencies first
 - Switch `MIDNIGHT_NETWORK` to `mainnet` without explicit human approval and the mainnet migration checklist in `docs/AGENT_PLAYGROUND.md` §17
