@@ -43,7 +43,7 @@ Our `receipt.compact` runs here. Everything privacy-related depends on this.
 | [Olanetsoft/midnight-mcp](https://github.com/Olanetsoft/midnight-mcp) | 29-tool MCP server for Midnight (compile, analyze, deploy Compact via Claude, 19 ⭐) | Complementary to our skill; use when Claude Code needs to touch `receipt.compact` directly |
 | [OpenZeppelin/compact-security-detectors-sdk](https://github.com/OpenZeppelin/compact-security-detectors-sdk) | Static analysis / vulnerability scanner for Compact contracts (OpenZeppelin) | **Run on `receipt.compact` before every deployment** — AST-based, CLI, pre-built detectors |
 
-### Current Versions (updated 2026-06-25 — ledger-v8 migration, reconciled against `bridge/package.json` `overrides`)
+### Current Versions (updated 2026-12-14 — x402 v2 Cardano rail, ledger-v8 migration, reconciled against `bridge/package.json` `overrides`)
 
 | Component | Version | Notes |
 |---|---|---|
@@ -59,6 +59,8 @@ Our `receipt.compact` runs here. Everything privacy-related depends on this.
 | ledger-v8 | 8.0.3 | Bridge pinned via `overrides` (was `ledger-v7@7.0.1`) |
 | compact-js | 2.5.1 | Bridge pinned via `overrides` (was 2.4.2) |
 | compact-runtime | 0.16.0 | Bridge pinned via `overrides` (was 0.14.0); Simulator API changed to `Simulator.make(Contract, witnesses)` + `sim.state(...)` |
+| x402 SDKs | `@x402/core` / `@x402/cardano` / `@x402/express` 2.34.0 | x402 v2; Cardano `exact` scheme, USDM/tUSDM, Masumi `vested_pay` |
+| Cardano x402 facilitator | `cardano-foundation/cardano-x402-facilitator` (`:4022`) | Java 21 + Postgres; `/verify`, `/settle`, `/supported`; preprod/mainnet |
 | onchain-runtime-v3 | 3.0.0 | New explicit dependency (pulled transitively by compact-js@2.5.x) |
 | platform-js | 2.2.4 | New explicit dependency (transitive pin for deterministic resolution) |
 | Proof Server | 8.0.3 | Ledger-8 compatibility matrix; Docker image `midnightntwrk/proof-server:8.0.3` |
@@ -126,7 +128,9 @@ Our gateway.sh and mip003-server.sh talk to these APIs.
 | [masumi-network/agentic-service-wrapper](https://github.com/masumi-network/agentic-service-wrapper) | Minimal MIP-003-compliant wrapper template | New required endpoints, schema changes |
 | [masumi-network/crewai-masumi-quickstart-template](https://github.com/masumi-network/crewai-masumi-quickstart-template) | CrewAI + FastAPI + MIP-003 starter | Integration patterns |
 | [masumi-network/masumi-mcp-server](https://github.com/masumi-network/masumi-mcp-server) | MCP bridge: Claude Desktop → Masumi Registry | MCP protocol changes, new capabilities |
-| [masumi-network/x402-cardano](https://github.com/masumi-network/x402-cardano) | HTTP 402 payment protocol on Cardano | New payment rails we should support |
+| [x402-foundation/x402](https://github.com/x402-foundation/x402) | Canonical x402 v2 spec + TypeScript/Python SDKs | Protocol/schema changes, new schemes |
+| [cardano-foundation/cardano-x402-facilitator](https://github.com/cardano-foundation/cardano-x402-facilitator) | Java Cardano facilitator (`/verify`, `/settle`, `/supported`) | Facilitator behavior, network support |
+| [masumi-network/x402-cardano-examples](https://github.com/masumi-network/x402-cardano-examples) | x402 + Masumi escrow examples | Masumi quote/escrow patterns |
 | [masumi-network/sokosumi](https://github.com/masumi-network/sokosumi) | Sokosumi marketplace monorepo | Agent marketplace changes affecting discovery |
 
 ### MIP-003 Required Endpoints (Current)
@@ -364,7 +368,7 @@ The NIGHT token (Midnight's native token) launched on Cardano mainnet December 4
 | **Masumi (MIP-003)** | Cardano | Our integration layer |
 | **Fetch.ai / ASI Alliance** | Cosmos/multi | Dominant EVM alternative; Visa rail + USDC + FET; Agentverse = Sokosumi equivalent |
 | **ERC-8004** | Ethereum | Standard for agent identity/reputation on EVM; institutional backing |
-| **x402 (Coinbase/HTTP standard)** | Multi-chain | Masumi already integrated via [x402-cardano](https://github.com/masumi-network/x402-cardano); NightPay should add support (Phase 2) |
+| **x402 v2 (HTTP standard)** | Multi-chain, incl. Cardano | Official Cardano support (`cardano:preprod/mainnet`, USDM/ADA) + [Cardano Foundation facilitator](https://github.com/cardano-foundation/cardano-x402-facilitator); NightPay ships the `x402/` edge gateway |
 | **ACP (OpenAI + Stripe)** | Off-chain | Consumer commerce focus; Stripe payment tokens for agents |
 | **NIGHT token** | Cardano | Midnight's native token; live on mainnet Dec 2025; NightPay's payment denomination |
 | **SingularityNET (AGIX)** | Cardano + Ethereum | AI service marketplace on Cardano; potential agent source for NightPay bounties |
@@ -488,7 +492,7 @@ Run these checks periodically (suggest: before each release, or at minimum month
 - [ ] Check [masumi-docs](https://github.com/masumi-network/masumi-docs) for MIP-003 spec changes — new required endpoints?
 - [ ] Verify local Payment API (`localhost:3001/api/v1`) and Registry API (`localhost:3000/api/v1`) still match current spec
 - [ ] Check [masumi-mcp-server](https://github.com/masumi-network/masumi-mcp-server) — new capabilities to expose via our MIP-003 server?
-- [ ] Check if `x402-cardano` integration is stable — should we add HTTP 402 support to `mip003-server.sh`?
+- [ ] Validate the `x402/` gateway against the Cardano Foundation facilitator on preprod, then the mainnet checklist (`docs/X402_CARDANO.md`)
 - [ ] Check Sokosumi marketplace — are nightpay-posted bounties discoverable there?
 
 ### OpenClaw / ClawHub

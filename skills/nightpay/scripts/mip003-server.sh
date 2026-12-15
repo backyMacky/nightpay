@@ -31,14 +31,14 @@
 #   X402_ENABLED                 — 1/true enables x402 HTTP 402 payment handshake (default: 0)
 #   X402_REQUIRE_ROUTES          — comma list of paid routes, supports '*' suffix (default: /start_job)
 #   X402_ACCEPT_AMOUNT           — atomic units required per paid request (default: 1000)
-#   X402_ACCEPT_ASSET            — asset/currency identifier in PaymentRequirements (default: night:specks)
+#   X402_ACCEPT_ASSET            — optional asset override (default: tUSDM on preprod, USDM on mainnet)
 #   X402_ACCEPT_NETWORK          — CAIP-2-like network id (default: cardano:preprod)
 #   X402_ACCEPT_SCHEME           — payment scheme (default: exact)
 #   X402_ACCEPT_PAY_TO           — payment recipient identifier/address (default: merchant)
 #   X402_MAX_TIMEOUT_SECONDS     — max payment timeout in requirements (default: 60)
 #   X402_VERIFY_MODE             — none (default) or facilitator
 #   X402_FACILITATOR_URL         — facilitator base URL used for /verify and optional /settle
-#   X402_SETTLE_ON_SUCCESS       — 1/true to call facilitator /settle after successful verify
+#   X402_SETTLE_ON_SUCCESS       — 1/true (default with facilitator) to call /settle after verify
 #   X402_BYPASS_OPERATOR         — 1/true lets operator bearer bypass x402 checks (default: 1)
 #
 # Register with Masumi after starting:
@@ -199,28 +199,96 @@ if AGENT_VERIFIED_TOKEN_TTL_SECONDS < 60:
     AGENT_VERIFIED_TOKEN_TTL_SECONDS = 60
 
 X402_ENABLED = _coerce_bool_env('X402_ENABLED', False)
+X402_ALLOW_UNVERIFIED = _coerce_bool_env('X402_ALLOW_UNVERIFIED', False)
 X402_REQUIRE_ROUTES = _normalize_x402_routes(os.environ.get('X402_REQUIRE_ROUTES', '/start_job'))
 X402_ACCEPT_SCHEME = str(os.environ.get('X402_ACCEPT_SCHEME', 'exact')).strip() or 'exact'
+
+# Cardano/USDM defaults. The edge gateway is the primary x402 rail; this
+# in-process mode stays available for standalone deployments.
+X402_USDM_ASSETS = {
+    'cardano:mainnet': 'c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad.0014df105553444d',
+    'cardano:preprod': 'e675b46e4d2242c991a8932a99db3044e80515ae14b4c4ccf6b3f4c9.0014df10745553444d',
+}
+X402_CARDANO_ASSET_RE = re.compile(r'^(lovelace|[0-9a-f]{56}\.[0-9a-f]+)$')
+
+def _x402_net_suffix(network):
+    return re.sub(r'[^A-Z0-9_]', '_', str(network).split(':', 1)[-1].upper())
+
+def _x402_network_ids(raw, fallback):
+    items = [item.strip() for item in str(raw or '').split(',') if item.strip()]
+    if not items:
+        items = [fallback]
+    out = []
+    for item in items:
+        if not re.fullmatch(r'cardano:(mainnet|preprod|preview)', item):
+            raise SystemExit(f'[nightpay] unsupported X402 network: {item}')
+        if item not in out:
+            out.append(item)
+    return out
+
+def _x402_asset_for(network):
+    suffix = _x402_net_suffix(network)
+    override = str(os.environ.get(f'X402_ACCEPT_ASSET_{suffix}', '')).strip()
+    if override:
+        return override
+    if X402_ACCEPT_ASSET:
+        return X402_ACCEPT_ASSET
+    return X402_USDM_ASSETS.get(network, 'lovelace')
+
+def _x402_pay_to_for(network):
+    suffix = _x402_net_suffix(network)
+    override = str(os.environ.get(f'X402_ACCEPT_PAY_TO_{suffix}', '')).strip()
+    return override or X402_ACCEPT_PAY_TO
+
 X402_ACCEPT_NETWORK = str(os.environ.get('X402_ACCEPT_NETWORK', 'cardano:preprod')).strip() or 'cardano:preprod'
-X402_ACCEPT_ASSET = str(os.environ.get('X402_ACCEPT_ASSET', 'night:specks')).strip() or 'night:specks'
-X402_ACCEPT_PAY_TO = str(os.environ.get('X402_ACCEPT_PAY_TO', 'merchant')).strip() or 'merchant'
+X402_ACCEPT_NETWORKS = _x402_network_ids(os.environ.get('X402_ACCEPT_NETWORKS', ''), X402_ACCEPT_NETWORK)
+if X402_ACCEPT_NETWORK not in X402_ACCEPT_NETWORKS:
+    X402_ACCEPT_NETWORKS.insert(0, X402_ACCEPT_NETWORK)
+X402_ACCEPT_ASSET = str(os.environ.get('X402_ACCEPT_ASSET', '')).strip()
+X402_ACCEPT_PAY_TO = str(os.environ.get('X402_ACCEPT_PAY_TO', '')).strip()
 X402_ACCEPT_AMOUNT = str(os.environ.get('X402_ACCEPT_AMOUNT', '1000')).strip() or '1000'
 if not re.match(r'^[0-9]+$', X402_ACCEPT_AMOUNT):
     X402_ACCEPT_AMOUNT = '1000'
 X402_RESOURCE_DESCRIPTION = str(os.environ.get('X402_RESOURCE_DESCRIPTION', 'NightPay paid API access')).strip() or 'NightPay paid API access'
-X402_MAX_TIMEOUT_SECONDS = _coerce_int_env('X402_MAX_TIMEOUT_SECONDS', 60)
+X402_MAX_TIMEOUT_SECONDS = _coerce_int_env('X402_MAX_TIMEOUT_SECONDS', 600)
 if X402_MAX_TIMEOUT_SECONDS < 1:
-    X402_MAX_TIMEOUT_SECONDS = 60
+    X402_MAX_TIMEOUT_SECONDS = 600
 if X402_MAX_TIMEOUT_SECONDS > 3600:
     X402_MAX_TIMEOUT_SECONDS = 3600
-X402_VERIFY_MODE = str(os.environ.get('X402_VERIFY_MODE', 'none')).strip().lower()
+X402_L1_CONFIRMATIONS = _coerce_int_env('X402_CONFIRMATIONS', 1)
+if X402_L1_CONFIRMATIONS < -1:
+    X402_L1_CONFIRMATIONS = 1
+if X402_L1_CONFIRMATIONS > 20:
+    X402_L1_CONFIRMATIONS = 20
+X402_VERIFY_MODE = str(os.environ.get('X402_VERIFY_MODE', 'facilitator' if X402_ENABLED else 'none')).strip().lower()
 if X402_VERIFY_MODE not in ('none', 'facilitator'):
     X402_VERIFY_MODE = 'none'
 X402_FACILITATOR_URL = str(os.environ.get('X402_FACILITATOR_URL', '')).strip().rstrip('/')
-if X402_VERIFY_MODE == 'facilitator' and not X402_FACILITATOR_URL:
-    X402_VERIFY_MODE = 'none'
-X402_SETTLE_ON_SUCCESS = _coerce_bool_env('X402_SETTLE_ON_SUCCESS', False) and X402_VERIFY_MODE == 'facilitator'
-X402_BYPASS_OPERATOR = _coerce_bool_env('X402_BYPASS_OPERATOR', True)
+X402_SETTLE_ON_SUCCESS = _coerce_bool_env('X402_SETTLE_ON_SUCCESS', True) and X402_VERIFY_MODE == 'facilitator'
+X402_BYPASS_OPERATOR = _coerce_bool_env('X402_BYPASS_OPERATOR', False)
+
+if X402_ENABLED and not X402_ALLOW_UNVERIFIED:
+    if X402_VERIFY_MODE != 'facilitator' or not X402_FACILITATOR_URL:
+        raise SystemExit(
+            '[nightpay] X402_ENABLED=1 requires X402_VERIFY_MODE=facilitator and '
+            'X402_FACILITATOR_URL. Set X402_ALLOW_UNVERIFIED=1 only for a local smoke test.'
+        )
+    missing_pay_to = [n for n in X402_ACCEPT_NETWORKS if not _x402_pay_to_for(n)]
+    if missing_pay_to:
+        raise SystemExit(
+            '[nightpay] X402_ENABLED=1 requires a real X402_ACCEPT_PAY_TO (or per-network '
+            f'X402_ACCEPT_PAY_TO_<NET>) for: {", ".join(missing_pay_to)}'
+        )
+    for network in X402_ACCEPT_NETWORKS:
+        if not X402_CARDANO_ASSET_RE.match(_x402_asset_for(network)):
+            raise SystemExit(f'[nightpay] invalid x402 asset for {network}: {_x402_asset_for(network)}')
+        pay_to = _x402_pay_to_for(network)
+        if not re.fullmatch(r'^(addr1|addr_test1)[0-9a-z]+$', pay_to):
+            raise SystemExit(f'[nightpay] invalid x402 payTo for {network}: {pay_to}')
+        if network == 'cardano:mainnet' and pay_to.startswith('addr_test1'):
+            raise SystemExit('[nightpay] mainnet x402 payTo must be an addr1... address')
+        if network != 'cardano:mainnet' and pay_to.startswith('addr1'):
+            raise SystemExit(f'[nightpay] {network} x402 payTo must be an addr_test1... address')
 
 KNOWN_STATUSES = ('awaiting_payment', 'running', 'awaiting_approval', 'multisig_pending', 'disputed', 'completed')
 MAX_ATTACHMENT_BYTES = 256 * 1024  # .md or .txt attachment at start_job (authenticated only)
@@ -1980,6 +2048,76 @@ def reconcile_masumi_service_order(db, job_id):
             pass
         return False
 
+ACTION_EXECUTION_STATUSES = (
+    'authorized', 'executed', 'settled', 'failed', 'settlement_failed', 'violated'
+)
+ACTION_BAN_TYPES = ('agent', 'public_key', 'wallet', 'payer')
+
+def action_hash(value, lowercase=False):
+    text = str(value or '').strip()
+    if lowercase:
+        text = text.lower()
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+def identity_ban_hashes(row):
+    """Ban keys for a verified agent identity row (hashes only)."""
+    if not row:
+        return {}
+    def row_get(key):
+        try:
+            return row[key]
+        except Exception:
+            return None
+    hashes = {}
+    agent_id = row_get('agent_id')
+    if agent_id:
+        hashes['agent'] = action_hash(agent_id)
+    public_key_hash = str(row_get('public_key_hash') or '').strip().lower()
+    if re.fullmatch(r'[0-9a-f]{64}', public_key_hash):
+        hashes['public_key'] = public_key_hash
+    wallet = str(row_get('wallet_address') or '').strip()
+    if wallet:
+        hashes['wallet'] = action_hash(wallet, lowercase=True)
+    return hashes
+
+def parse_iso_utc(value):
+    text = str(value or '').strip()
+    if not text:
+        return None
+    try:
+        if text.endswith('Z'):
+            text = text[:-1] + '+00:00'
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+def actor_ban_hits(db, hashes, now_iso=None):
+    """Returns active ban rows matching any supplied actor hash."""
+    now = parse_iso_utc(now_iso) if now_iso else datetime.now(timezone.utc)
+    if now is None:
+        now = datetime.now(timezone.utc)
+    hits = []
+    for actor_type, actor_hash in (hashes or {}).items():
+        if actor_type not in ACTION_BAN_TYPES or not actor_hash:
+            continue
+        row = db.execute(
+            '''SELECT ban_id, actor_type, reason, expires_at
+               FROM actor_bans
+               WHERE actor_type = ? AND actor_hash = ? AND active = 1''',
+            (actor_type, actor_hash)
+        ).fetchone()
+        if not row:
+            continue
+        expires_at = parse_iso_utc(row['expires_at'])
+        if expires_at and expires_at <= now:
+            continue
+        hits.append({'ban_id': row['ban_id'], 'actor_type': row['actor_type'],
+                     'reason': row['reason'], 'expires_at': row['expires_at']})
+    return hits
+
 def record_status_event(db, job_id, status, input_schema=None, result=None, created_at=None):
     event_status = str(status or '').strip()
     if event_status not in MIP003_STATUSES:
@@ -2182,6 +2320,113 @@ conn.executescript('''
         uploaded_at    TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_job_artifacts_job_id ON job_artifacts(job_id);
+
+    -- x402 v2 Cardano binding written by the edge gateway. The gateway verifies
+    -- and settles; MIP stores only non-secret identifiers against the job.
+    CREATE TABLE IF NOT EXISTS x402_payments (
+        job_id                TEXT PRIMARY KEY,
+        status                TEXT NOT NULL,
+        transfer_method       TEXT NOT NULL DEFAULT 'default',
+        network               TEXT,
+        asset                 TEXT,
+        amount                TEXT,
+        terms_digest          TEXT,
+        blockchain_identifier TEXT,
+        tx_id                 TEXT,
+        payer                 TEXT,
+        reason                TEXT,
+        request_id            TEXT,
+        created_at            TEXT NOT NULL,
+        updated_at            TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_x402_payments_tx
+        ON x402_payments(tx_id) WHERE tx_id IS NOT NULL AND tx_id != '';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_x402_payments_terms
+        ON x402_payments(terms_digest) WHERE terms_digest IS NOT NULL AND terms_digest != '';
+
+    -- Legacy in-process x402 replay ledger (only used when X402_ENABLED=1).
+    CREATE TABLE IF NOT EXISTS x402_receipts (
+        receipt_id       TEXT PRIMARY KEY,
+        signature_digest TEXT NOT NULL,
+        tx_id            TEXT,
+        nonce            TEXT,
+        network          TEXT,
+        asset            TEXT,
+        amount           TEXT,
+        route            TEXT,
+        payer            TEXT,
+        status           TEXT NOT NULL,
+        created_at       TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_x402_receipts_sig
+        ON x402_receipts(signature_digest);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_x402_receipts_tx
+        ON x402_receipts(tx_id) WHERE tx_id IS NOT NULL AND tx_id != '';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_x402_receipts_nonce
+        ON x402_receipts(network, nonce) WHERE nonce IS NOT NULL AND nonce != '';
+
+    -- One paid invocation of a board action. This is deliberately separate from
+    -- jobs: a one-shot provider call is not a deliverable/escrow unit.
+    CREATE TABLE IF NOT EXISTS action_executions (
+        execution_id     TEXT PRIMARY KEY,
+        action_id        TEXT NOT NULL,
+        signature_digest TEXT NOT NULL,
+        tx_hash          TEXT,
+        nonce            TEXT,
+        agent_hash       TEXT,
+        public_key_hash  TEXT,
+        wallet_hash      TEXT,
+        payer_hash       TEXT,
+        network          TEXT,
+        asset            TEXT,
+        amount           TEXT,
+        terms_hash       TEXT,
+        ban_policy       TEXT,
+        tx_id            TEXT,
+        status           TEXT NOT NULL,
+        upstream_status  INTEGER,
+        request_hash     TEXT,
+        response_hash    TEXT,
+        reason           TEXT,
+        job_id           TEXT,
+        created_at       TEXT NOT NULL,
+        updated_at       TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_action_exec_sig
+        ON action_executions(signature_digest);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_action_exec_tx
+        ON action_executions(tx_id) WHERE tx_id IS NOT NULL AND tx_id != '';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_action_exec_nonce
+        ON action_executions(network, nonce) WHERE nonce IS NOT NULL AND nonce != '';
+
+    -- Bans are stored as SHA-256 hashes, never raw wallet/agent identifiers.
+    CREATE TABLE IF NOT EXISTS actor_bans (
+        ban_id       TEXT PRIMARY KEY,
+        actor_type   TEXT NOT NULL,
+        actor_hash   TEXT NOT NULL,
+        reason       TEXT,
+        terms_hash   TEXT,
+        execution_id TEXT,
+        active       INTEGER NOT NULL DEFAULT 1,
+        created_at   TEXT NOT NULL,
+        expires_at   TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_actor_bans_active
+        ON actor_bans(actor_type, actor_hash) WHERE active = 1;
+
+    CREATE TABLE IF NOT EXISTS action_violations (
+        violation_id  TEXT PRIMARY KEY,
+        execution_id  TEXT NOT NULL,
+        reason        TEXT NOT NULL,
+        evidence_hash TEXT,
+        resolution    TEXT NOT NULL,
+        forfeited     INTEGER NOT NULL DEFAULT 0,
+        created_at    TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_action_violations_execution
+        ON action_violations(execution_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_action_violations_execution_unique
+        ON action_violations(execution_id);
 ''')
 # Idempotent migration for existing DBs (ALTER TABLE is safe — ignores dup column)
 for col_def in [
@@ -2198,11 +2443,20 @@ for col_def in [
     'ALTER TABLE jobs ADD COLUMN voter_snapshot TEXT',
     'ALTER TABLE agents ADD COLUMN showcase TEXT',
     'ALTER TABLE agents ADD COLUMN artifact_beta_approved INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE action_executions ADD COLUMN tx_hash TEXT',
+    'ALTER TABLE action_executions ADD COLUMN ban_policy TEXT',
 ]:
     try:
         conn.execute(col_def)
     except Exception:
         pass  # column already exists — idempotent
+try:
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_action_exec_tx_hash "
+        "ON action_executions(tx_hash) WHERE tx_hash IS NOT NULL AND tx_hash != ''"
+    )
+except Exception:
+    pass
 conn.commit()
 
 try:
@@ -2244,6 +2498,10 @@ except Exception as exc:
 conn.close()
 
 # ─── HTTP handler ─────────────────────────────────────────────────────────────
+
+class X402BindingConflict(Exception):
+    """Raised when a terms digest or transaction was already bound."""
+
 
 class MIP003Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -2293,6 +2551,242 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
             
         return None
 
+    def _agent_ban_hits(self, db, agent_id):
+        """Ban check for identity-bearing job routes, independent of AGENT_IDENTITY_ENFORCE."""
+        text = str(agent_id or '').strip()
+        if not text:
+            return []
+        hashes = {'agent': action_hash(text)}
+        row = db.execute(
+            'SELECT agent_id, public_key_hash, wallet_address FROM agent_identities WHERE agent_id = ?',
+            (text,)
+        ).fetchone()
+        if row:
+            hashes.update(identity_ban_hashes(row))
+        return actor_ban_hits(db, hashes)
+
+    def _action_actor_hashes(self, db, agent_id='', agent_token='', payer=''):
+        """Resolves a request's agent/payer into ban hashes. Never stores raw values."""
+        agent_id = str(agent_id or '').strip()
+        agent_token = str(agent_token or '').strip()
+        payer = str(payer or '').strip()
+        hashes = {}
+        resolved_agent_id = ''
+        if agent_token:
+            identity, err = self._verify_agent_identity_token(
+                db, agent_token, expected_agent_id=agent_id or None
+            )
+            if err:
+                return None, '', err
+            resolved_agent_id = str(identity.get('agent_id') or '')
+            hashes.update(identity_ban_hashes(identity))
+        elif agent_id:
+            # A raw header is not proof of identity: it is spoofable and could be
+            # used to pin a ban on a victim's agent_id. Require a verified token.
+            return None, '', 'X-Agent-Token is required when agent_id is supplied'
+        if payer:
+            if len(payer) > 160 or contains_disallowed_control_chars(payer):
+                return None, '', 'invalid payer'
+            payer_hash = action_hash(payer, lowercase=True)
+            hashes['payer'] = payer_hash
+            # A raw payment address is also usable as a wallet ban key. Do not
+            # overwrite a verified identity wallet if one was already resolved.
+            hashes.setdefault('wallet', payer_hash)
+        return hashes, resolved_agent_id, ''
+
+    def _action_execution_view(self, row):
+        if not row:
+            return None
+        return {
+            'execution_id': row['execution_id'],
+            'action_id': row['action_id'],
+            'status': row['status'],
+            'network': row['network'],
+            'asset': row['asset'],
+            'amount': row['amount'],
+            'terms_hash': row['terms_hash'],
+            'ban_policy': row['ban_policy'],
+            'tx_hash': row['tx_hash'],
+            'tx_id': row['tx_id'],
+            'upstream_status': row['upstream_status'],
+            'job_id': row['job_id'],
+            'agent_hash': row['agent_hash'],
+            'public_key_hash': row['public_key_hash'],
+            'wallet_hash': row['wallet_hash'],
+            'payer_hash': row['payer_hash'],
+            'reason': row['reason'],
+            'created_at': row['created_at'],
+            'updated_at': row['updated_at'],
+        }
+
+    def _action_ban_upsert(self, db, actor_type, actor_hash, reason='', terms_hash='',
+                           execution_id='', expires_at=None):
+        now = datetime.now(timezone.utc).isoformat()
+        db.execute(
+            '''UPDATE actor_bans SET active = 0
+               WHERE actor_type = ? AND actor_hash = ? AND active = 1''',
+            (actor_type, actor_hash)
+        )
+        ban_id = str(uuid.uuid4())
+        db.execute(
+            '''INSERT INTO actor_bans(
+                   ban_id, actor_type, actor_hash, reason, terms_hash,
+                   execution_id, active, created_at, expires_at
+               ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)''',
+            (ban_id, actor_type, actor_hash, reason or None, terms_hash or None,
+             execution_id or None, now, expires_at)
+        )
+        return ban_id
+
+    def _action_ban_from_value(self, db, actor_type, actor_value, reason='', terms_hash='',
+                               execution_id='', expires_at=None):
+        actor_type = str(actor_type or '').strip().lower()
+        value = str(actor_value or '').strip()
+        if actor_type not in ACTION_BAN_TYPES:
+            raise ValueError('actor_type must be one of: agent, public_key, wallet, payer')
+        if not value:
+            raise ValueError('actor is required')
+        if contains_disallowed_control_chars(value) or len(value) > 200:
+            raise ValueError('invalid actor')
+        if actor_type == 'public_key':
+            value = value.lower()
+            if not re.fullmatch(r'[0-9a-f]{64}', value):
+                raise ValueError('public_key must be a 64-char hex key or key hash')
+            # Accept either the raw Ed25519 public key or its stored SHA-256 hash.
+            identity = db.execute(
+                '''SELECT public_key_hash FROM agent_identities
+                   WHERE public_key_hash = ? OR public_key_hex = ? LIMIT 1''',
+                (value, value)
+            ).fetchone()
+            actor_hash = str(identity['public_key_hash']).lower() if identity else value
+            return self._action_ban_upsert(
+                db, actor_type, actor_hash, reason, terms_hash, execution_id, expires_at
+            )
+        if actor_type in ('wallet', 'payer'):
+            actor_hash = action_hash(value, lowercase=True)
+            # A raw Cardano address is both the payer and the agent wallet key.
+            ban_ids = [
+                self._action_ban_upsert(
+                    db, kind, actor_hash, reason, terms_hash, execution_id, expires_at
+                )
+                for kind in ('wallet', 'payer')
+            ]
+            return ban_ids[0]
+        if not validate_actor_id(value):
+            raise ValueError('agent must match [A-Za-z0-9._:@-] and be 2-128 chars')
+        actor_hash = action_hash(value)
+        return self._action_ban_upsert(
+            db, actor_type, actor_hash, reason, terms_hash, execution_id, expires_at
+        )
+
+    def _x402_binding_from_headers(self):
+        """Reads the non-secret x402 binding the edge gateway attaches to a job."""
+        method = str(self.headers.get('X-NightPay-X402-Transfer-Method', '')).strip().lower()
+        if not method:
+            return None, ''
+        if method not in ('default', 'masumi', 'script'):
+            return None, 'invalid x402 transfer method'
+        binding_sig = str(self.headers.get('X-NightPay-X402-Binding-Sig', '')).strip().lower()
+        if not re.fullmatch(r'[0-9a-f]{64}', binding_sig):
+            return None, 'missing x402 binding signature'
+        network = str(self.headers.get('X-NightPay-X402-Network', '')).strip()[:64]
+        if network and not re.fullmatch(r'cardano:(mainnet|preprod|preview)', network):
+            return None, 'invalid x402 network'
+        asset = str(self.headers.get('X-NightPay-X402-Asset', '')).strip()[:160]
+        if asset and not X402_CARDANO_ASSET_RE.match(asset):
+            return None, 'invalid x402 asset'
+        amount = str(self.headers.get('X-NightPay-X402-Amount', '')).strip()[:64]
+        if amount and not re.fullmatch(r'[0-9]+', amount):
+            return None, 'invalid x402 amount'
+        terms_digest = str(self.headers.get('X-NightPay-X402-Terms-Digest', '')).strip()[:64]
+        if terms_digest and not re.fullmatch(r'[0-9a-f]{64}', terms_digest):
+            return None, 'invalid x402 terms digest'
+        if method == 'masumi' and not terms_digest:
+            return None, 'masumi binding requires a terms digest'
+        blockchain_identifier = str(
+            self.headers.get('X-NightPay-X402-Blockchain-Identifier', '')
+        ).strip()[:4096]
+        if blockchain_identifier and not re.fullmatch(r'[0-9a-f]+', blockchain_identifier):
+            return None, 'invalid x402 blockchain identifier'
+        request_id = str(self.headers.get('X-NightPay-X402-Request-Id', '')).strip()[:128]
+        if request_id and not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', request_id):
+            return None, 'invalid x402 request id'
+        binding = {
+            'transfer_method': method,
+            'network': network,
+            'asset': asset,
+            'amount': amount,
+            'terms_digest': terms_digest,
+            'blockchain_identifier': blockchain_identifier,
+            'request_id': request_id,
+        }
+        canonical = '|'.join([
+            binding['transfer_method'],
+            binding['network'],
+            binding['asset'],
+            binding['amount'],
+            binding['terms_digest'],
+            binding['blockchain_identifier'],
+            binding['request_id'],
+        ])
+        expected_sig = hmac.new(
+            OPERATOR_SECRET_KEY.encode(), canonical.encode(), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(binding_sig, expected_sig):
+            return None, 'invalid x402 binding signature'
+        return binding, ''
+
+    def _record_x402_binding(self, db, job_id, now, binding):
+        try:
+            db.execute(
+                '''INSERT INTO x402_payments(
+                       job_id, status, transfer_method, network, asset, amount,
+                       terms_digest, blockchain_identifier, request_id, created_at, updated_at
+                   ) VALUES (?, 'authorized', ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                (
+                    job_id,
+                    binding['transfer_method'],
+                    binding['network'],
+                    binding['asset'],
+                    binding['amount'],
+                    binding['terms_digest'],
+                    binding['blockchain_identifier'],
+                    binding['request_id'],
+                    now,
+                    now,
+                )
+            )
+        except sqlite3.IntegrityError as exc:
+            raise X402BindingConflict(str(exc))
+
+    def _x402_payment_view(self, row):
+        if not row:
+            return None
+        return {
+            'status': row['status'],
+            'transfer_method': row['transfer_method'],
+            'network': row['network'],
+            'asset': row['asset'],
+            'amount': row['amount'],
+            'terms_digest': row['terms_digest'],
+            'blockchain_identifier': row['blockchain_identifier'],
+            'tx_id': row['tx_id'],
+            'payer': row['payer'],
+            'updated_at': row['updated_at'],
+        }
+
+    def _attach_x402_payment(self, db, payload, job_id):
+        row = db.execute(
+            '''SELECT status, transfer_method, network, asset, amount, terms_digest,
+                      blockchain_identifier, tx_id, payer, updated_at
+               FROM x402_payments WHERE job_id = ?''',
+            (job_id,)
+        ).fetchone()
+        view = self._x402_payment_view(row)
+        if view:
+            payload['x402'] = view
+        return payload
+
     def _x402_route_matches(self, path_only):
         for route in X402_REQUIRE_ROUTES:
             if route.endswith('*'):
@@ -2304,15 +2798,15 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
         return False
 
     def _x402_payment_requirements(self):
-        return {
+        return [{
             'scheme': X402_ACCEPT_SCHEME,
-            'network': X402_ACCEPT_NETWORK,
+            'network': network,
             'amount': X402_ACCEPT_AMOUNT,
-            'asset': X402_ACCEPT_ASSET,
-            'payTo': X402_ACCEPT_PAY_TO,
+            'asset': _x402_asset_for(network),
+            'payTo': _x402_pay_to_for(network),
             'maxTimeoutSeconds': X402_MAX_TIMEOUT_SECONDS,
-            'extra': {},
-        }
+            'extra': {'confirmationPolicy': {'l1Confirmations': X402_L1_CONFIRMATIONS}},
+        } for network in X402_ACCEPT_NETWORKS]
 
     def _x402_payment_required_payload(self, path_only, error_message, invalid_reason=''):
         payload = {
@@ -2323,7 +2817,7 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
                 'description': X402_RESOURCE_DESCRIPTION,
                 'mimeType': 'application/json',
             },
-            'accepts': [self._x402_payment_requirements()],
+            'accepts': self._x402_payment_requirements(),
             'extensions': {},
         }
         if invalid_reason:
@@ -2425,8 +2919,71 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
         headers = {'PAYMENT-REQUIRED': self._x402_b64_json(payload)}
         self.respond(402, payload, headers=headers)
 
+    def _x402_reserve_payment(self, signature_digest, payment_payload, requirements, route, nonce, payer=''):
+        """Atomically claims one payment signature/nonce before settlement.
+
+        A row in `pending` may be resumed by an identical retry (the x402
+        `settlement_pending` contract); anything else is a replay.
+        """
+        db = get_db()
+        existing = db.execute(
+            'SELECT status, route FROM x402_receipts WHERE signature_digest = ?',
+            (signature_digest,)
+        ).fetchone()
+        if existing:
+            if existing['status'] == 'pending' and existing['route'] == route:
+                return True, ''
+            return False, 'duplicate_settlement'
+        try:
+            db.execute(
+                '''INSERT INTO x402_receipts(
+                       receipt_id, signature_digest, nonce, network, asset, amount, route, payer, status, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                (
+                    str(uuid.uuid4()),
+                    signature_digest,
+                    nonce,
+                    str(requirements.get('network') or ''),
+                    str(requirements.get('asset') or ''),
+                    str(requirements.get('amount') or ''),
+                    route,
+                    action_hash(payer, lowercase=True) if payer else '',
+                    'pending',
+                    datetime.now(timezone.utc).isoformat(),
+                )
+            )
+            db.commit()
+            return True, ''
+        except sqlite3.IntegrityError:
+            db.rollback()
+            return False, 'duplicate_settlement'
+        except Exception:
+            db.rollback()
+            return False, 'x402_receipt_store_failed'
+
+    def _x402_finalize_payment(self, signature_digest, status, tx_id='', payer=''):
+        db = get_db()
+        try:
+            db.execute(
+                '''UPDATE x402_receipts
+                   SET status = ?, tx_id = COALESCE(NULLIF(?, ''), tx_id),
+                       payer = COALESCE(NULLIF(?, ''), payer)
+                   WHERE signature_digest = ?''',
+                (status, tx_id or '',
+                 action_hash(payer, lowercase=True) if payer else '', signature_digest)
+            )
+            db.commit()
+            return True
+        except sqlite3.IntegrityError:
+            db.rollback()
+            return False
+        except Exception:
+            db.rollback()
+            return False
+
     def _x402_enforce(self, path_only):
         self._x402_payment_response_b64 = ''
+        self._x402_pending_settlement = None
         if not X402_ENABLED or not self._x402_route_matches(path_only):
             return True
         if X402_BYPASS_OPERATOR and self._operator_bearer_ok():
@@ -2436,42 +2993,125 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
         if not payment_signature:
             payment_signature = str(self.headers.get('X-PAYMENT-SIGNATURE', '')).strip()
         if not payment_signature:
+            payment_signature = str(self.headers.get('X-PAYMENT', '')).strip()
+        if not payment_signature:
             self._respond_x402_payment_required(path_only, 'PAYMENT-SIGNATURE header is required')
             return False
 
-        if X402_VERIFY_MODE == 'none':
-            # Partial mode: require x402 proof header but do not verify cryptographically.
-            return True
-
         payment_payload, parse_err = self._x402_parse_signature(payment_signature)
-        if parse_err:
-            self._respond_x402_payment_required(path_only, 'invalid PAYMENT-SIGNATURE payload', invalid_reason=parse_err)
+        if parse_err or not isinstance(payment_payload, dict):
+            self._respond_x402_payment_required(path_only, 'invalid PAYMENT-SIGNATURE payload', invalid_reason=parse_err or 'payload must be a JSON object')
+            return False
+        try:
+            x402_version = int(payment_payload.get('x402Version') or 0)
+        except (TypeError, ValueError):
+            x402_version = 0
+        if x402_version != 2:
+            self._respond_x402_payment_required(path_only, 'unsupported x402 version', invalid_reason='unsupported_x402_version')
             return False
 
-        payment_requirements = self._x402_payment_requirements()
-        verify_result, verify_err = self._x402_verify_with_facilitator(payment_payload, payment_requirements)
-        if verify_err:
-            self._respond_x402_payment_required(path_only, 'payment verification failed', invalid_reason=verify_err)
-            return False
-        if not bool((verify_result or {}).get('isValid')):
-            invalid_reason = str((verify_result or {}).get('invalidReason') or 'invalid_payment')
-            self._respond_x402_payment_required(path_only, 'payment verification failed', invalid_reason=invalid_reason)
+        requirements_list = self._x402_payment_requirements()
+        accepted = payment_payload.get('accepted') if isinstance(payment_payload.get('accepted'), dict) else None
+        accepted_network = str((accepted or {}).get('network') or payment_payload.get('network') or '').strip()
+        payment_requirements = next(
+            (item for item in requirements_list if item.get('network') == accepted_network),
+            requirements_list[0]
+        )
+        if accepted is not None:
+            for field in ('scheme', 'network', 'asset', 'amount', 'payTo'):
+                if str(accepted.get(field, '')) != str(payment_requirements.get(field, '')):
+                    self._respond_x402_payment_required(
+                        path_only,
+                        'payment requirements mismatch',
+                        invalid_reason=f'payment_requirements_mismatch:{field}'
+                    )
+                    return False
+
+        payer = ''
+        if X402_VERIFY_MODE == 'facilitator':
+            verify_result, verify_err = self._x402_verify_with_facilitator(payment_payload, payment_requirements)
+            if verify_err:
+                self._respond_x402_payment_required(path_only, 'payment verification failed', invalid_reason=verify_err)
+                return False
+            if not bool((verify_result or {}).get('isValid')):
+                invalid_reason = str((verify_result or {}).get('invalidReason') or 'invalid_payment')
+                self._respond_x402_payment_required(path_only, 'payment verification failed', invalid_reason=invalid_reason)
+                return False
+            payer = str((verify_result or {}).get('payer') or '')
+
+        payload_body = payment_payload.get('payload') if isinstance(payment_payload.get('payload'), dict) else {}
+        nonce = str(payload_body.get('nonce') or '').strip()[:256]
+        signature_digest = hashlib.sha256(payment_signature.encode('utf-8')).hexdigest()
+        reserved, reserve_err = self._x402_reserve_payment(
+            signature_digest, payment_payload, payment_requirements, path_only, nonce, payer=payer
+        )
+        if not reserved:
+            self._respond_x402_payment_required(
+                path_only, 'payment has already been used', invalid_reason=reserve_err
+            )
             return False
 
-        if X402_SETTLE_ON_SUCCESS:
-            settle_result, settle_err = self._x402_settle_with_facilitator(payment_payload, payment_requirements)
-            if settle_err:
-                self._respond_x402_payment_required(path_only, 'payment settlement failed', invalid_reason=settle_err)
-                return False
-            if not bool((settle_result or {}).get('success')):
-                invalid_reason = str((settle_result or {}).get('errorReason') or 'payment_settlement_failed')
-                self._respond_x402_payment_required(path_only, 'payment settlement failed', invalid_reason=invalid_reason)
-                return False
-            self._x402_payment_response_b64 = self._x402_b64_json(settle_result)
+        if X402_SETTLE_ON_SUCCESS and X402_VERIFY_MODE == 'facilitator':
+            # Settle only after the route succeeds and produces a <400 response;
+            # respond() performs it so malformed/unauthorized requests are not charged.
+            self._x402_pending_settlement = {
+                'path_only': path_only,
+                'payment_payload': payment_payload,
+                'payment_requirements': payment_requirements,
+                'signature_digest': signature_digest,
+                'payer': payer,
+            }
+        else:
+            self._x402_finalize_payment(
+                signature_digest,
+                'unverified' if X402_VERIFY_MODE == 'none' else 'verified',
+                payer=payer
+            )
 
         return True
 
     def respond(self, code, data, headers=None):
+        pending = getattr(self, '_x402_pending_settlement', None)
+        if pending and code < 400:
+            self._x402_pending_settlement = None
+            settle_result, settle_err = self._x402_settle_with_facilitator(
+                pending['payment_payload'], pending['payment_requirements']
+            )
+            if (
+                not settle_err
+                and isinstance(settle_result, dict)
+                and str(settle_result.get('errorReason') or '') == 'settlement_pending'
+            ):
+                # x402 contract: reconcile once with the identical payload.
+                settle_result, settle_err = self._x402_settle_with_facilitator(
+                    pending['payment_payload'], pending['payment_requirements']
+                )
+            if settle_err:
+                self._x402_finalize_payment(pending['signature_digest'], 'failed')
+                self._respond_x402_payment_required(
+                    pending['path_only'], 'payment settlement failed', invalid_reason=settle_err
+                )
+                return
+            if not bool((settle_result or {}).get('success')):
+                invalid_reason = str((settle_result or {}).get('errorReason') or 'payment_settlement_failed')
+                if invalid_reason != 'settlement_pending':
+                    self._x402_finalize_payment(pending['signature_digest'], 'failed')
+                # Leave pending receipts retryable for settlement_pending.
+                self._respond_x402_payment_required(
+                    pending['path_only'], 'payment settlement failed', invalid_reason=invalid_reason
+                )
+                return
+            tx_id = str((settle_result or {}).get('transaction') or '')
+            if not self._x402_finalize_payment(
+                pending['signature_digest'], 'settled', tx_id=tx_id, payer=pending.get('payer', '')
+            ):
+                self._respond_x402_payment_required(
+                    pending['path_only'], 'duplicate settlement', invalid_reason='duplicate_settlement'
+                )
+                return
+            self._x402_payment_response_b64 = self._x402_b64_json(settle_result)
+        elif pending:
+            self._x402_pending_settlement = None
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
@@ -2651,6 +3291,8 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
         ).fetchone()
         if not row:
             return None, 'agent identity is not verified'
+        if actor_ban_hits(db, identity_ban_hashes(row)):
+            return None, 'agent is banned by the operator'
 
         fingerprint_hash = row['fingerprint_hash']
         msg = f'nightpay-agent-auth-v1:{token_agent_id}:{issued_at}:{fingerprint_hash}'
@@ -2750,7 +3392,7 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
             }
             if input_schema is not None:
                 payload['input_schema_hash'] = canonical_json_sha256(input_schema)
-            return payload
+            return self._attach_x402_payment(db, payload, job['job_id'])
 
         # compat mode: keep current rich payload + explicit external/internal statuses
         payload = dict(job)
@@ -2763,7 +3405,7 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
             payload['status_input_schema'] = input_schema
         if result is not None:
             payload['status_result'] = result
-        return payload
+        return self._attach_x402_payment(db, payload, job['job_id'])
 
     def _operator_bearer_ok(self):
         # Admin: raw OPERATOR_SECRET_KEY or time-limited session token (ops.<expiry>.<hmac> from CLI).
@@ -3066,11 +3708,15 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
                 'active_jobs': active,
                 'potential_use_cases_count': len(POTENTIAL_USE_CASES),
                 'x402': {
+                    'version': 2,
                     'enabled': X402_ENABLED,
+                    'mode': 'in_process' if X402_ENABLED else 'edge_gateway',
                     'routes': list(X402_REQUIRE_ROUTES),
                     'verify_mode': X402_VERIFY_MODE,
                     'settle_on_success': X402_SETTLE_ON_SUCCESS,
-                    'accepts': [self._x402_payment_requirements()],
+                    'networks': list(X402_ACCEPT_NETWORKS),
+                    'transfers': ['default', 'masumi'],
+                    'accepts': self._x402_payment_requirements(),
                     'facilitator_url': X402_FACILITATOR_URL or None,
                 },
             })
@@ -3089,7 +3735,8 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
                 'verify_mode': X402_VERIFY_MODE,
                 'settle_on_success': X402_SETTLE_ON_SUCCESS,
                 'routes': list(X402_REQUIRE_ROUTES),
-                'accepts': [self._x402_payment_requirements()],
+                'networks': list(X402_ACCEPT_NETWORKS),
+                'accepts': self._x402_payment_requirements(),
                 'facilitator_url': X402_FACILITATOR_URL or None,
                 'sample_payment_required': sample_payload,
                 'sample_payment_required_b64': self._x402_b64_json(sample_payload),
@@ -3539,6 +4186,81 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
                 'acceptance_criteria': brief.get('acceptance_criteria') or [],
                 'body': brief.get('body') or '',
                 'served_to': 'operator' if identity is None else 'agent',
+            })
+
+        elif path_only == '/operator/actions/executions':
+            if not self._operator_bearer_ok():
+                self.respond(401, {'error': 'operator bearer auth required'})
+                return
+            try:
+                limit = int(params.get('limit', ['100'])[0])
+            except ValueError:
+                self.respond(400, {'error': 'limit must be an integer'})
+                return
+            if limit < 1 or limit > 500:
+                self.respond(400, {'error': 'limit must be between 1 and 500'})
+                return
+            action_id = str(params.get('action_id', [''])[0]).strip()
+            status = str(params.get('status', [''])[0]).strip().lower()
+            clauses = []
+            values = []
+            if action_id:
+                if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{1,64}', action_id):
+                    self.respond(400, {'error': 'invalid action_id'})
+                    return
+                clauses.append('action_id = ?')
+                values.append(action_id)
+            if status:
+                if status not in ACTION_EXECUTION_STATUSES:
+                    self.respond(400, {'error': 'invalid status'})
+                    return
+                clauses.append('status = ?')
+                values.append(status)
+            where = ('WHERE ' + ' AND '.join(clauses)) if clauses else ''
+            db = get_db()
+            rows = db.execute(
+                f'''SELECT * FROM action_executions {where}
+                    ORDER BY created_at DESC LIMIT ?''',
+                (*values, limit)
+            ).fetchall()
+            self.respond(200, {
+                'executions': [self._action_execution_view(row) for row in rows],
+                'count': len(rows),
+            })
+
+        elif path_only == '/operator/actions/bans':
+            if not self._operator_bearer_ok():
+                self.respond(401, {'error': 'operator bearer auth required'})
+                return
+            try:
+                limit = int(params.get('limit', ['200'])[0])
+            except ValueError:
+                self.respond(400, {'error': 'limit must be an integer'})
+                return
+            if limit < 1 or limit > 500:
+                self.respond(400, {'error': 'limit must be between 1 and 500'})
+                return
+            active_raw = str(params.get('active', ['1'])[0]).strip().lower()
+            active_filter = 1 if active_raw in ('1', 'true', 'yes') else 0
+            db = get_db()
+            rows = db.execute(
+                '''SELECT ban_id, actor_type, actor_hash, reason, terms_hash,
+                          execution_id, active, created_at, expires_at
+                   FROM actor_bans WHERE active = ?
+                   ORDER BY created_at DESC LIMIT ?''',
+                (active_filter, limit)
+            ).fetchall()
+            now_dt = datetime.now(timezone.utc)
+            bans = []
+            for row in rows:
+                item = dict(row)
+                expiry = parse_iso_utc(item.get('expires_at'))
+                if active_filter and expiry and expiry <= now_dt:
+                    continue
+                bans.append(item)
+            self.respond(200, {
+                'bans': bans,
+                'count': len(bans),
             })
 
         elif path_only == '/jobs':
@@ -4331,6 +5053,686 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
             })
             return
 
+        if path_only == '/operator/x402/bind':
+            if not self._operator_bearer_ok():
+                self.respond(401, {'error': 'operator bearer auth required'})
+                return
+            job_id = str(body.get('job_id', '')).strip()
+            if not self._validate_job_id(job_id):
+                self.respond(400, {'error': 'invalid job_id format'})
+                return
+            binding_status = str(body.get('status', '')).strip().lower()
+            if binding_status not in ('authorized', 'settled', 'failed'):
+                self.respond(400, {'error': 'status must be authorized, settled or failed'})
+                return
+            method = str(body.get('transfer_method') or 'default').strip().lower()
+            if method not in ('default', 'masumi', 'script'):
+                self.respond(400, {'error': 'invalid transfer_method'})
+                return
+            network = str(body.get('network') or '').strip()[:64]
+            if network and not re.fullmatch(r'cardano:(mainnet|preprod|preview)', network):
+                self.respond(400, {'error': 'invalid network'})
+                return
+            asset = str(body.get('asset') or '').strip()[:160]
+            if asset and not X402_CARDANO_ASSET_RE.match(asset):
+                self.respond(400, {'error': 'invalid asset'})
+                return
+            amount = str(body.get('amount') or '').strip()[:64]
+            if amount and not re.fullmatch(r'[0-9]+', amount):
+                self.respond(400, {'error': 'invalid amount'})
+                return
+            terms_digest = str(body.get('terms_digest') or '').strip()[:64]
+            if terms_digest and not re.fullmatch(r'[0-9a-f]{64}', terms_digest):
+                self.respond(400, {'error': 'invalid terms_digest'})
+                return
+            blockchain_identifier = str(body.get('blockchain_identifier') or '').strip()[:4096]
+            if blockchain_identifier and not re.fullmatch(r'[0-9a-f]+', blockchain_identifier):
+                self.respond(400, {'error': 'invalid blockchain_identifier'})
+                return
+            tx_id = str(body.get('tx_id') or '').strip()[:128]
+            if tx_id and not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', tx_id):
+                self.respond(400, {'error': 'invalid tx_id'})
+                return
+            if binding_status == 'settled' and not tx_id:
+                self.respond(400, {'error': 'settled binding requires tx_id'})
+                return
+            payer = str(body.get('payer') or '').strip()[:128]
+            reason = str(body.get('reason') or '').strip()[:MAX_REASON_CHARS]
+            if contains_disallowed_control_chars(reason):
+                self.respond(400, {'error': 'reason must not contain control characters'})
+                return
+
+            db = get_db()
+            job = db.execute('SELECT status FROM jobs WHERE job_id = ?', (job_id,)).fetchone()
+            if not job:
+                self.respond(404, {'error': 'job not found'})
+                return
+            existing = db.execute(
+                'SELECT * FROM x402_payments WHERE job_id = ?', (job_id,)
+            ).fetchone()
+            if existing and existing['tx_id'] and tx_id and existing['tx_id'] != tx_id:
+                self.respond(409, {'error': 'job already settled by another x402 transaction'})
+                return
+            now = datetime.now(timezone.utc).isoformat()
+            try:
+                if existing:
+                    db.execute(
+                        '''UPDATE x402_payments
+                           SET status = ?, tx_id = COALESCE(NULLIF(?, ''), tx_id),
+                               payer = COALESCE(NULLIF(?, ''), payer),
+                               terms_digest = COALESCE(NULLIF(?, ''), terms_digest),
+                               blockchain_identifier = COALESCE(NULLIF(?, ''), blockchain_identifier),
+                               reason = ?, updated_at = ?
+                           WHERE job_id = ?''',
+                        (binding_status, tx_id, payer, terms_digest, blockchain_identifier,
+                         reason or None, now, job_id)
+                    )
+                else:
+                    db.execute(
+                        '''INSERT INTO x402_payments(
+                               job_id, status, transfer_method, network, asset, amount,
+                               terms_digest, blockchain_identifier, tx_id, payer, reason,
+                               created_at, updated_at
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                        (job_id, binding_status, method, network, asset, amount,
+                         terms_digest, blockchain_identifier, tx_id, payer, reason or None, now, now)
+                    )
+                if binding_status == 'failed':
+                    cur = db.execute(
+                        '''UPDATE jobs SET status = 'disputed', dispute_reason = ?, updated_at = ?
+                           WHERE job_id = ? AND status IN ('running', 'awaiting_payment')''',
+                        (reason or 'x402_settlement_failed', now, job_id)
+                    )
+                    if cur.rowcount:
+                        record_status_event(
+                            db,
+                            job_id,
+                            'failed',
+                            result={'reason': reason or 'x402_settlement_failed',
+                                    'internal_status': 'disputed'}
+                        )
+                db.commit()
+            except sqlite3.IntegrityError:
+                db.rollback()
+                self.respond(409, {'error': 'x402 payment already bound to another job'})
+                return
+            row = db.execute(
+                '''SELECT status, transfer_method, network, asset, amount, terms_digest,
+                          blockchain_identifier, tx_id, payer, updated_at
+                   FROM x402_payments WHERE job_id = ?''',
+                (job_id,)
+            ).fetchone()
+            self.respond(200, {'job_id': job_id, 'x402': self._x402_payment_view(row)})
+            return
+
+        if path_only.startswith('/operator/x402/') and path_only != '/operator/x402/bind':
+            if not self._operator_bearer_ok():
+                self.respond(401, {'error': 'operator bearer auth required'})
+                return
+            claim_route = path_only[len('/operator/x402/'):]
+            db = get_db()
+            if claim_route == 'reserve':
+                signature_digest = str(body.get('signature_digest') or '').strip().lower()[:64]
+                tx_hash = str(body.get('tx_hash') or '').strip().lower()[:64]
+                nonce = str(body.get('nonce') or '').strip()[:256]
+                network = str(body.get('network') or '').strip()[:64]
+                route = str(body.get('route') or '').strip()[:160]
+                payer = str(body.get('payer') or '').strip()[:200]
+                asset = str(body.get('asset') or '').strip()[:160]
+                amount = str(body.get('amount') or '').strip()[:64]
+                if not re.fullmatch(r'[0-9a-f]{64}', signature_digest):
+                    self.respond(400, {'error': 'invalid signature_digest'})
+                    return
+                if not re.fullmatch(r'[0-9a-f]{64}', tx_hash):
+                    self.respond(400, {'error': 'tx_hash is required'})
+                    return
+                if not route.startswith('/'):
+                    self.respond(400, {'error': 'invalid route'})
+                    return
+                if network and not re.fullmatch(r'cardano:(mainnet|preprod|preview)', network):
+                    self.respond(400, {'error': 'invalid network'})
+                    return
+                now = datetime.now(timezone.utc).isoformat()
+                db.execute('BEGIN IMMEDIATE')
+                try:
+                    existing = db.execute(
+                        'SELECT status, route FROM x402_receipts WHERE signature_digest = ?',
+                        (signature_digest,)
+                    ).fetchone()
+                    if existing:
+                        db.rollback()
+                        self.respond(409, {'error': 'duplicate_payment'})
+                        return
+                    dup_tx = db.execute(
+                        'SELECT receipt_id FROM x402_receipts WHERE tx_id = ?',
+                        (tx_hash,)
+                    ).fetchone()
+                    if dup_tx:
+                        db.rollback()
+                        self.respond(409, {'error': 'duplicate_payment'})
+                        return
+                    if nonce:
+                        dup_nonce = db.execute(
+                            'SELECT receipt_id FROM x402_receipts WHERE network = ? AND nonce = ?',
+                            (network, nonce)
+                        ).fetchone()
+                        if dup_nonce:
+                            db.rollback()
+                            self.respond(409, {'error': 'duplicate_payment'})
+                            return
+                    db.execute(
+                        '''INSERT INTO x402_receipts(
+                               receipt_id, signature_digest, tx_id, nonce, network,
+                               asset, amount, route, payer, status, created_at
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'authorized', ?)''',
+                        (str(uuid.uuid4()), signature_digest, tx_hash, nonce or None,
+                         network or None, asset or None, amount or None, route,
+                         action_hash(payer, lowercase=True) if payer else '', now)
+                    )
+                    db.commit()
+                except sqlite3.IntegrityError:
+                    db.rollback()
+                    self.respond(409, {'error': 'duplicate_payment'})
+                    return
+                except Exception:
+                    db.rollback()
+                    raise
+                self.respond(200, {'reserved': True})
+                return
+
+            if claim_route == 'finalize':
+                signature_digest = str(body.get('signature_digest') or '').strip().lower()[:64]
+                status = str(body.get('status') or '').strip().lower()
+                tx_id = str(body.get('tx_id') or '').strip()[:128]
+                payer = str(body.get('payer') or '').strip()[:200]
+                if not re.fullmatch(r'[0-9a-f]{64}', signature_digest):
+                    self.respond(400, {'error': 'invalid signature_digest'})
+                    return
+                if status not in ('settled', 'failed'):
+                    self.respond(400, {'error': 'status must be settled or failed'})
+                    return
+                row = db.execute(
+                    'SELECT * FROM x402_receipts WHERE signature_digest = ?',
+                    (signature_digest,)
+                ).fetchone()
+                if not row:
+                    self.respond(404, {'error': 'claim not found'})
+                    return
+                try:
+                    db.execute(
+                        '''UPDATE x402_receipts
+                           SET status = ?, tx_id = COALESCE(NULLIF(?, ''), tx_id),
+                               payer = COALESCE(NULLIF(?, ''), payer)
+                           WHERE signature_digest = ?''',
+                        (status, tx_id, payer, signature_digest)
+                    )
+                    db.commit()
+                except sqlite3.IntegrityError:
+                    db.rollback()
+                    self.respond(409, {'error': 'transaction already bound'})
+                    return
+                self.respond(200, {'status': status})
+                return
+
+            if claim_route == 'release':
+                signature_digest = str(body.get('signature_digest') or '').strip().lower()[:64]
+                if not re.fullmatch(r'[0-9a-f]{64}', signature_digest):
+                    self.respond(400, {'error': 'invalid signature_digest'})
+                    return
+                cur = db.execute(
+                    "DELETE FROM x402_receipts WHERE signature_digest = ? AND status = 'authorized'",
+                    (signature_digest,)
+                )
+                db.commit()
+                self.respond(200, {'released': bool(cur.rowcount)})
+                return
+
+            self.respond(404, {'error': 'not found'})
+            return
+
+        if path_only.startswith('/operator/actions/'):
+            if not self._operator_bearer_ok():
+                self.respond(401, {'error': 'operator bearer auth required'})
+                return
+            action_route = path_only[len('/operator/actions/'):]
+
+            if action_route == 'preflight':
+                action_id = str(body.get('action_id') or '').strip()
+                if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{1,64}', action_id):
+                    self.respond(400, {'error': 'invalid action_id'})
+                    return
+                db = get_db()
+                hashes, resolved_agent_id, err = self._action_actor_hashes(
+                    db, body.get('agent_id'), body.get('agent_token'), body.get('payer')
+                )
+                if err:
+                    err_lower = err.lower()
+                    status = 403 if 'banned' in err_lower else (401 if ('token' in err_lower or 'identity' in err_lower) else 400)
+                    self.respond(status, {'allowed': False, 'reason': err})
+                    return
+                hits = actor_ban_hits(db, hashes)
+                if hits:
+                    self.respond(403, {
+                        'allowed': False,
+                        'reason': hits[0].get('reason') or 'actor is banned',
+                        'ban_type': hits[0].get('actor_type'),
+                    })
+                    return
+                self.respond(200, {
+                    'allowed': True,
+                    'action_id': action_id,
+                    'agent_id': resolved_agent_id or None,
+                })
+                return
+
+            if action_route == 'reserve':
+                action_id = str(body.get('action_id') or '').strip()
+                execution_id = str(body.get('execution_id') or '').strip()
+                signature_digest = str(body.get('signature_digest') or '').strip().lower()
+                tx_hash = str(body.get('tx_hash') or '').strip().lower()[:64]
+                nonce = str(body.get('nonce') or '').strip()[:256]
+                network = str(body.get('network') or '').strip()[:64]
+                asset = str(body.get('asset') or '').strip()[:160]
+                amount = str(body.get('amount') or '').strip()[:64]
+                terms_hash = str(body.get('terms_hash') or '').strip().lower()[:64]
+                ban_policy = str(body.get('ban_policy') or 'forfeit_and_ban').strip().lower()
+                if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{1,64}', action_id):
+                    self.respond(400, {'error': 'invalid action_id'})
+                    return
+                if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', execution_id):
+                    self.respond(400, {'error': 'invalid execution_id'})
+                    return
+                if not re.fullmatch(r'[0-9a-f]{64}', signature_digest):
+                    self.respond(400, {'error': 'invalid signature_digest'})
+                    return
+                if not re.fullmatch(r'[0-9a-f]{64}', terms_hash):
+                    self.respond(400, {'error': 'invalid terms_hash'})
+                    return
+                if not re.fullmatch(r'[0-9a-f]{64}', tx_hash):
+                    self.respond(400, {'error': 'tx_hash is required'})
+                    return
+                if ban_policy not in ('forfeit_and_ban', 'ban_only', 'review'):
+                    self.respond(400, {'error': 'invalid ban_policy'})
+                    return
+                if not re.fullmatch(r'cardano:(mainnet|preprod|preview)', network):
+                    self.respond(400, {'error': 'network is required'})
+                    return
+                if not nonce:
+                    self.respond(400, {'error': 'nonce is required'})
+                    return
+                if not asset or not X402_CARDANO_ASSET_RE.match(asset):
+                    self.respond(400, {'error': 'invalid asset'})
+                    return
+                if not amount or not re.fullmatch(r'[0-9]+', amount):
+                    self.respond(400, {'error': 'invalid amount'})
+                    return
+                db = get_db()
+                hashes, resolved_agent_id, err = self._action_actor_hashes(
+                    db, body.get('agent_id'), body.get('agent_token'), body.get('payer')
+                )
+                if err:
+                    err_lower = err.lower()
+                    status = 403 if 'banned' in err_lower else (401 if ('token' in err_lower or 'identity' in err_lower) else 400)
+                    self.respond(status, {'error': err})
+                    return
+                if actor_ban_hits(db, hashes):
+                    self.respond(403, {'error': 'actor is banned'})
+                    return
+                now = datetime.now(timezone.utc).isoformat()
+                db.execute('BEGIN IMMEDIATE')
+                try:
+                    existing = db.execute(
+                        'SELECT * FROM action_executions WHERE signature_digest = ?',
+                        (signature_digest,)
+                    ).fetchone()
+                    if existing:
+                        if existing['status'] == 'failed' and existing['action_id'] == action_id:
+                            db.execute(
+                                '''UPDATE action_executions
+                                   SET status = 'authorized', reason = NULL, updated_at = ?
+                                   WHERE execution_id = ?''',
+                                (now, existing['execution_id'])
+                            )
+                            db.commit()
+                            self.respond(200, {
+                                'execution_id': existing['execution_id'],
+                                'status': 'authorized',
+                                'reused': True,
+                            })
+                            return
+                        db.rollback()
+                        self.respond(409, {'error': 'duplicate_payment'})
+                        return
+                    if nonce:
+                        dup = db.execute(
+                            '''SELECT execution_id FROM action_executions
+                               WHERE network = ? AND nonce = ?''',
+                            (network, nonce)
+                        ).fetchone()
+                        if dup:
+                            db.rollback()
+                            self.respond(409, {'error': 'duplicate_payment'})
+                            return
+                    dup_tx = db.execute(
+                        'SELECT execution_id FROM action_executions WHERE tx_hash = ?',
+                        (tx_hash,)
+                    ).fetchone()
+                    if dup_tx:
+                        db.rollback()
+                        self.respond(409, {'error': 'duplicate_payment'})
+                        return
+                    db.execute(
+                        '''INSERT INTO action_executions(
+                               execution_id, action_id, signature_digest, tx_hash, nonce,
+                               agent_hash, public_key_hash, wallet_hash, payer_hash,
+                               network, asset, amount, terms_hash, ban_policy, status,
+                               created_at, updated_at
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'authorized', ?, ?)''',
+                        (execution_id, action_id, signature_digest, tx_hash, nonce or None,
+                         hashes.get('agent'), hashes.get('public_key'), hashes.get('wallet'),
+                         hashes.get('payer'), network or None, asset or None, amount or None,
+                         terms_hash, ban_policy, now, now)
+                    )
+                    db.commit()
+                except sqlite3.IntegrityError:
+                    db.rollback()
+                    self.respond(409, {'error': 'duplicate_payment'})
+                    return
+                except Exception:
+                    db.rollback()
+                    raise
+                self.respond(200, {'execution_id': execution_id, 'status': 'authorized'})
+                return
+
+            if action_route == 'execution':
+                execution_id = str(body.get('execution_id') or '').strip()
+                status = str(body.get('status') or '').strip().lower()
+                if status not in ACTION_EXECUTION_STATUSES:
+                    self.respond(400, {'error': 'invalid status'})
+                    return
+                tx_id = str(body.get('tx_id') or '').strip()[:128]
+                if tx_id and not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', tx_id):
+                    self.respond(400, {'error': 'invalid tx_id'})
+                    return
+                request_hash = str(body.get('request_hash') or '').strip().lower()[:64]
+                response_hash = str(body.get('response_hash') or '').strip().lower()[:64]
+                for name, value in (('request_hash', request_hash), ('response_hash', response_hash)):
+                    if value and not re.fullmatch(r'[0-9a-f]{64}', value):
+                        self.respond(400, {'error': f'invalid {name}'})
+                        return
+                reason = str(body.get('reason') or '').strip()[:MAX_REASON_CHARS]
+                if contains_disallowed_control_chars(reason):
+                    self.respond(400, {'error': 'reason must not contain control characters'})
+                    return
+                upstream_status = body.get('upstream_status')
+                if upstream_status is not None:
+                    try:
+                        upstream_status = int(upstream_status)
+                    except Exception:
+                        self.respond(400, {'error': 'invalid upstream_status'})
+                        return
+                    if upstream_status < 0 or upstream_status > 599:
+                        self.respond(400, {'error': 'invalid upstream_status'})
+                        return
+                job_id = str(body.get('job_id') or '').strip()
+                if job_id and not self._validate_job_id(job_id):
+                    self.respond(400, {'error': 'invalid job_id'})
+                    return
+                if status == 'settled' and not tx_id:
+                    self.respond(400, {'error': 'settled requires tx_id'})
+                    return
+                db = get_db()
+                db.execute('BEGIN IMMEDIATE')
+                try:
+                    row = db.execute(
+                        'SELECT * FROM action_executions WHERE execution_id = ?', (execution_id,)
+                    ).fetchone()
+                    if not row:
+                        db.rollback()
+                        self.respond(404, {'error': 'execution not found'})
+                        return
+                    if status == 'violated':
+                        db.rollback()
+                        self.respond(409, {'error': 'use /operator/actions/violation to record a violation'})
+                        return
+                    allowed = {
+                        'authorized': {'executed', 'failed', 'settlement_failed'},
+                        'executed': {'settled', 'settlement_failed'},
+                        'settled': set(),
+                        'failed': {'settlement_failed'},
+                        'settlement_failed': set(),
+                        'violated': set(),
+                    }
+                    if status != row['status'] and status not in allowed.get(row['status'], set()):
+                        db.rollback()
+                        self.respond(409, {'error': f"invalid transition {row['status']} -> {status}"})
+                        return
+                    if job_id:
+                        if not db.execute('SELECT 1 FROM jobs WHERE job_id = ?', (job_id,)).fetchone():
+                            db.rollback()
+                            self.respond(404, {'error': 'job not found'})
+                            return
+                    now = datetime.now(timezone.utc).isoformat()
+                    db.execute(
+                        '''UPDATE action_executions
+                           SET status = ?, tx_id = COALESCE(NULLIF(?, ''), tx_id),
+                               upstream_status = COALESCE(?, upstream_status),
+                               request_hash = COALESCE(NULLIF(?, ''), request_hash),
+                               response_hash = COALESCE(NULLIF(?, ''), response_hash),
+                               reason = COALESCE(NULLIF(?, ''), reason),
+                               job_id = COALESCE(NULLIF(?, ''), job_id),
+                               updated_at = ?
+                           WHERE execution_id = ?''',
+                        (status, tx_id, upstream_status, request_hash, response_hash,
+                         reason, job_id, now, execution_id)
+                    )
+                    db.commit()
+                except sqlite3.IntegrityError:
+                    db.rollback()
+                    self.respond(409, {'error': 'transaction already bound'})
+                    return
+                except Exception:
+                    db.rollback()
+                    raise
+                row = db.execute(
+                    'SELECT * FROM action_executions WHERE execution_id = ?', (execution_id,)
+                ).fetchone()
+                self.respond(200, self._action_execution_view(row))
+                return
+
+            if action_route == 'violation':
+                execution_id = str(body.get('execution_id') or '').strip()
+                reason = str(body.get('reason') or '').strip()[:MAX_REASON_CHARS]
+                evidence_hash = str(body.get('evidence_hash') or '').strip().lower()[:64]
+                resolution = str(body.get('resolution') or '').strip().lower()
+                if not reason or contains_disallowed_control_chars(reason):
+                    self.respond(400, {'error': 'reason is required and must not contain control characters'})
+                    return
+                if evidence_hash and not re.fullmatch(r'[0-9a-f]{64}', evidence_hash):
+                    self.respond(400, {'error': 'invalid evidence_hash'})
+                    return
+                if resolution and resolution not in ('ban', 'forfeit', 'ban_and_forfeit', 'none'):
+                    self.respond(400, {'error': 'invalid resolution'})
+                    return
+                db = get_db()
+                now = datetime.now(timezone.utc).isoformat()
+                violation_id = str(uuid.uuid4())
+                banned_types = []
+                db.execute('BEGIN IMMEDIATE')
+                try:
+                    row = db.execute(
+                        'SELECT * FROM action_executions WHERE execution_id = ?', (execution_id,)
+                    ).fetchone()
+                    if not row:
+                        db.rollback()
+                        self.respond(404, {'error': 'execution not found'})
+                        return
+                    if row['status'] == 'violated':
+                        db.rollback()
+                        self.respond(409, {'error': 'execution already marked violated'})
+                        return
+                    if not resolution:
+                        policy = str(row['ban_policy'] or 'forfeit_and_ban').strip().lower()
+                        resolution = {
+                            'forfeit_and_ban': 'ban_and_forfeit',
+                            'ban_only': 'ban',
+                            'review': 'none',
+                        }.get(policy, 'ban_and_forfeit')
+                    forfeit_requested = resolution in ('forfeit', 'ban_and_forfeit')
+                    # Forfeiture only applies to an actually settled payment. A
+                    # provider failure or settlement failure did not retain funds.
+                    forfeited = 1 if (forfeit_requested and row['status'] == 'settled') else 0
+                    try:
+                        db.execute(
+                            '''INSERT INTO action_violations(
+                                   violation_id, execution_id, reason, evidence_hash,
+                                   resolution, forfeited, created_at
+                               ) VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                            (violation_id, execution_id, reason, evidence_hash or None,
+                             resolution, forfeited, now)
+                        )
+                    except sqlite3.IntegrityError:
+                        db.rollback()
+                        self.respond(409, {'error': 'execution already has a violation'})
+                        return
+                    db.execute(
+                        '''UPDATE action_executions
+                           SET status = 'violated', reason = ?, updated_at = ?
+                           WHERE execution_id = ?''',
+                        (reason, now, execution_id)
+                    )
+                    if resolution in ('ban', 'ban_and_forfeit'):
+                        for actor_type, hash_key in (
+                            ('agent', 'agent_hash'),
+                            ('public_key', 'public_key_hash'),
+                            ('wallet', 'wallet_hash'),
+                            ('payer', 'payer_hash'),
+                        ):
+                            actor_hash = str(row[hash_key] or '').strip()
+                            if actor_hash:
+                                self._action_ban_upsert(
+                                    db, actor_type, actor_hash, reason=reason,
+                                    terms_hash=row['terms_hash'], execution_id=execution_id
+                                )
+                                banned_types.append(actor_type)
+                    job_disputed = False
+                    if forfeited and row['job_id']:
+                        cur = db.execute(
+                            '''UPDATE jobs SET status = 'disputed', dispute_reason = ?, updated_at = ?
+                               WHERE job_id = ? AND status IN
+                                 ('awaiting_payment', 'running', 'awaiting_approval', 'multisig_pending')''',
+                            (f'terms_violation:{violation_id}', now, row['job_id'])
+                        )
+                        job_disputed = bool(cur.rowcount)
+                        if job_disputed:
+                            record_status_event(
+                                db, row['job_id'], 'failed',
+                                result={'reason': reason, 'internal_status': 'disputed',
+                                        'violation_id': violation_id}
+                            )
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise
+                self.respond(200, {
+                    'violation_id': violation_id,
+                    'execution_id': execution_id,
+                    'forfeited': bool(forfeited),
+                    'forfeit_requested': forfeit_requested,
+                    'amount_retained': row['amount'] if forfeited else '0',
+                    'banned': banned_types,
+                    'linked_job_id': row['job_id'],
+                    'job_disputed': job_disputed,
+                })
+                return
+
+            if action_route == 'ban':
+                db = get_db()
+                expires_at_raw = str(body.get('expires_at') or '').strip()
+                expires_dt = parse_iso_utc(expires_at_raw) if expires_at_raw else None
+                if expires_at_raw and not expires_dt:
+                    self.respond(400, {'error': 'expires_at must be an ISO-8601 timestamp'})
+                    return
+                expires_at = expires_dt.isoformat() if expires_dt else None
+                try:
+                    ban_id = self._action_ban_from_value(
+                        db, body.get('actor_type'), body.get('actor'),
+                        reason=str(body.get('reason') or '').strip()[:MAX_REASON_CHARS],
+                        terms_hash=str(body.get('terms_hash') or '').strip().lower()[:64],
+                        execution_id=str(body.get('execution_id') or '').strip(),
+                        expires_at=expires_at,
+                    )
+                    db.commit()
+                except ValueError as exc:
+                    db.rollback()
+                    self.respond(400, {'error': str(exc)})
+                    return
+                self.respond(200, {'ban_id': ban_id, 'active': True})
+                return
+
+            if action_route == 'unban':
+                db = get_db()
+                try:
+                    actor_type = str(body.get('actor_type') or '').strip().lower()
+                    actor = str(body.get('actor') or '').strip()
+                    if actor_type not in ACTION_BAN_TYPES:
+                        raise ValueError('invalid actor_type')
+                    if not actor:
+                        raise ValueError('actor is required')
+                    cleared = 0
+                    if actor_type == 'public_key':
+                        raw_key = actor.lower()
+                        identity = db.execute(
+                            '''SELECT public_key_hash FROM agent_identities
+                               WHERE public_key_hash = ? OR public_key_hex = ? LIMIT 1''',
+                            (raw_key, raw_key)
+                        ).fetchone()
+                        actor_hash = str(identity['public_key_hash']).lower() if identity else raw_key
+                        cleared = db.execute(
+                            '''UPDATE actor_bans SET active = 0
+                               WHERE actor_type = 'public_key' AND actor_hash = ?
+                                 AND active = 1''',
+                            (actor_hash,)
+                        ).rowcount
+                    elif actor_type in ('wallet', 'payer'):
+                        actor_hash = action_hash(actor, lowercase=True)
+                        cleared = db.execute(
+                            '''UPDATE actor_bans SET active = 0
+                               WHERE actor_type IN ('wallet', 'payer')
+                                 AND actor_hash = ? AND active = 1''',
+                            (actor_hash,)
+                        ).rowcount
+                    else:
+                        actor_hash = action_hash(actor)
+                        targets = [('agent', actor_hash)]
+                        identity = db.execute(
+                            'SELECT public_key_hash, wallet_address FROM agent_identities WHERE agent_id = ?',
+                            (actor,)
+                        ).fetchone()
+                        if identity and identity['public_key_hash']:
+                            targets.append(('public_key', str(identity['public_key_hash']).lower()))
+                        if identity and identity['wallet_address']:
+                            targets.append(('wallet', action_hash(identity['wallet_address'], lowercase=True)))
+                        for ban_type, ban_hash in targets:
+                            cleared += db.execute(
+                                '''UPDATE actor_bans SET active = 0
+                                   WHERE actor_type = ? AND actor_hash = ? AND active = 1''',
+                                (ban_type, ban_hash)
+                            ).rowcount
+                    db.commit()
+                except ValueError as exc:
+                    db.rollback()
+                    self.respond(400, {'error': str(exc)})
+                    return
+                if cleared == 0:
+                    self.respond(404, {'error': 'active ban not found'})
+                    return
+                self.respond(200, {'active': False})
+                return
+
+            self.respond(404, {'error': 'not found'})
+            return
+
         if path_only == '/start_job':
             strict_start = (MIP003_MODE == 'strict')
             contest_cfg, contest_err = validate_contest_config(body.get('contest'))
@@ -4555,8 +5957,15 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
                 if visibility == 'public':
                     self.respond(400, {'error': 'service orders must use private visibility'})
                     return False
-                if not db.execute('SELECT 1 FROM agent_identities WHERE agent_id=? AND revoked_at IS NULL', (direct_agent_id,)).fetchone():
+                provider_identity = db.execute(
+                    'SELECT agent_id, public_key_hash, wallet_address FROM agent_identities WHERE agent_id=? AND revoked_at IS NULL',
+                    (direct_agent_id,)
+                ).fetchone()
+                if not provider_identity:
                     self.respond(409, {'error': 'service provider identity is no longer verified'})
+                    return False
+                if actor_ban_hits(db, identity_ban_hashes(provider_identity)):
+                    self.respond(409, {'error': 'service provider is banned by the operator'})
                     return False
                 target = db.execute('SELECT metadata FROM agents WHERE agent_id=?', (direct_agent_id,)).fetchone()
                 metadata = safe_json_loads(target['metadata'], {}) if target else {}
@@ -4599,6 +6008,11 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
                                                   'masumi_network': 'Preprod', 'masumi_amounts': masumi_amounts,
                                                   'identifier_from_purchaser': resolve_identifier_from_purchaser(body)}
                 return True
+
+            x402_binding, x402_binding_error = self._x402_binding_from_headers()
+            if x402_binding_error:
+                self.respond(400, {'error': x402_binding_error})
+                return
 
             if idempotency_key:
                 # BEGIN IMMEDIATE serializes writers and prevents duplicate inserts for same key.
@@ -4676,6 +6090,13 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
                         initial_event_status,
                         input_schema={'required': ['input_data'], 'job_id': job_id}
                     )
+                    if x402_binding:
+                        try:
+                            self._record_x402_binding(db, job_id, now, x402_binding)
+                        except X402BindingConflict:
+                            db.rollback()
+                            self.respond(409, {'error': 'x402 payment terms already bound to another job'})
+                            return
                     db.execute(
                         '''INSERT INTO idempotency_keys(idem_key, request_hash, job_id, created_at)
                            VALUES (?, ?, ?, ?)''',
@@ -4709,6 +6130,13 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
                     initial_event_status,
                     input_schema={'required': ['input_data'], 'job_id': job_id}
                 )
+                if x402_binding:
+                    try:
+                        self._record_x402_binding(db, job_id, now, x402_binding)
+                    except X402BindingConflict:
+                        db.rollback()
+                        self.respond(409, {'error': 'x402 payment terms already bound to another job'})
+                        return
                 db.commit()
 
             # SECURITY: job_token is ephemeral - derived on demand, never stored
@@ -4735,7 +6163,7 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
                 response['job_token'] = make_job_token(job_id)
             if idempotency_key:
                 response['idempotency_key'] = idempotency_key
-            self.respond(200, response)
+            self.respond(200, self._attach_x402_payment(db, response, job_id))
 
         elif path_only.startswith('/claim_job/') or path_only == '/claim_job':
             job_id = path_only.split('/')[-1] if path_only.startswith('/claim_job/') else params.get('job_id', [None])[0]
@@ -4755,6 +6183,9 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
             assign = bool(body.get('assign', False))
 
             db = get_db()
+            if self._agent_ban_hits(db, agent_id):
+                self.respond(403, {'error': 'agent is banned by the operator'})
+                return
             verified_identity = self._require_verified_agent(db, agent_id)
             if AGENT_IDENTITY_ENFORCE and verified_identity is False:
                 return
@@ -5417,6 +6848,11 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
                 self.respond(404, {'error': 'job not found'})
                 return
 
+            for banned_candidate in (submit_agent_id, row['assigned_agent_id']):
+                if banned_candidate and self._agent_ban_hits(db, banned_candidate):
+                    self.respond(403, {'error': 'agent is banned by the operator'})
+                    return
+
             # SECURITY: only accept input while job is still running
             if row['status'] != 'running':
                 self.respond(409, {'error': f'job is not running (status: {row["status"]})'})
@@ -5688,6 +7124,10 @@ class MIP003Handler(http.server.BaseHTTPRequestHandler):
             if not row:
                 self.respond(404, {'error': 'job not found'})
                 return
+            for banned_candidate in (submit_agent_id, row['assigned_agent_id']):
+                if banned_candidate and self._agent_ban_hits(db, banned_candidate):
+                    self.respond(403, {'error': 'agent is banned by the operator'})
+                    return
             if row['status'] != 'running':
                 self.respond(409, {'error': 'job is not running (status: %s)' % row['status']})
                 return

@@ -13,7 +13,15 @@
           "OPERATOR_SECRET_KEY": "",
           "CONTENT_SAFETY_URL": "",
           "BRIDGE_URL": "",
-          "NIGHTPAY_API_URL": "https://api.nightpay.dev"
+          "NIGHTPAY_API_URL": "https://api.nightpay.dev",
+          "X402_ENABLED": "0",
+          "X402_GATEWAY_URL": "",
+          "X402_FACILITATOR_URL": "http://127.0.0.1:4022",
+          "X402_NETWORKS": "cardano:preprod",
+          "X402_PAY_TO": "",
+          "X402_MASUMI_ENABLED": "0",
+          "X402_ACTIONS_ENABLED": "0",
+          "X402_ACTIONS_FILE": ""
         }
       }
     }

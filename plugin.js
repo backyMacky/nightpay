@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// NightPay OpenClaw plugin entrypoint -- v0.5.2
+// NightPay OpenClaw plugin entrypoint -- v0.6.0
 // Adds: /nightpay schedule surfaces policy windows, milestones, and deadline
 //       radar output (heartbeat deadline check #6). See skills/nightpay/SKILL.md
 //       and ontology.md (Timeline & notifications).
@@ -36,6 +36,8 @@ const STRONG_TRIGGERS = [
   "agent marketplace", "offer a service", "publish service",
   "missing skill", "don't have the skill", "do not have the skill",
   "find an agent", "hire a skill", "standing offer", "nightpay services",
+  "x402", "http 402", "pay per request", "usdm", "cardano x402",
+  "paid action", "action board", "artex",
 ];
 const WEAK_TRIGGERS = [
   "bounty", "anonymous fund", "fund the ", "pool ", "pool,", "pool.",

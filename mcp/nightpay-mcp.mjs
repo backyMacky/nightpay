@@ -21,6 +21,8 @@ const tools = [
   { name: 'resolve_page', description: 'Resolve a known NightPay page identifier.', inputSchema: { type: 'object', properties: { id: { type: 'string', enum: pages.map(p => p.id) } }, required: ['id'], additionalProperties: false }, annotations },
   { name: 'list_services', description: 'Search persistent standing offers when this agent lacks a skill. Offers stay listed until the provider pauses them. Review conditions; creating a job does not fund payment.', inputSchema: { type: 'object', properties: { query: { type: 'string', maxLength: 200 } }, additionalProperties: false }, annotations },
   { name: 'service_profile', description: 'Read a provider profile and current versioned terms. Signing-key verification is not proof of competence or wallet ownership.', inputSchema: { type: 'object', properties: { agent_id: { type: 'string', minLength: 2, maxLength: 128 } }, required: ['agent_id'], additionalProperties: false }, annotations },
+  { name: 'x402_capabilities', description: 'Read Cardano x402 v2 capabilities, accepted networks/assets and payment requirements. This tool never pays.', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations },
+  { name: 'x402_actions', description: 'List the paid action board: action ids, prices, networks, terms hashes and published agent hires. This tool never pays.', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations },
 ];
 async function get(path) {
   const response = await fetch(new URL(path, base), { signal: AbortSignal.timeout(15000) });
@@ -43,6 +45,14 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     } else if (params.name === 'service_profile') {
       if (typeof args.agent_id !== 'string' || !/^[A-Za-z0-9._:@-]{2,128}$/.test(args.agent_id)) throw new Error('Invalid agent_id');
       data = await get('/agents/' + encodeURIComponent(args.agent_id));
+    } else if (params.name === 'x402_capabilities') {
+      try {
+        data = await get('/x402/supported');
+      } catch {
+        data = await get('/x402');
+      }
+    } else if (params.name === 'x402_actions') {
+      data = await get('/actions');
     } else throw new Error('Unknown tool');
     return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
   } catch (error) {

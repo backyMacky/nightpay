@@ -2,3 +2,13 @@ start-job
 agent-showcase
 schedule
 hire-direct
+x402-supported
+x402-quote
+x402-pay
+x402-actions
+x402-execute
+x402-ban
+x402-unban
+x402-violation
+x402-doctor
+x402-serve

@@ -19,8 +19,8 @@ expected_artifacts:
     kind: tests
 acceptance_criteria:
   - "Translates a 402-gated request into a NightPay hire call"
-  - "Respects X402_FACILITATOR_URL and X402_CHAIN env vars"
+  - "Respects X402_FACILITATOR_URL, X402_NETWORKS (and X402_MASUMI_NETWORK for escrow)"
   - "Round-trip smoke test passes"
 ---
 
-A small adapter service that receives an x402 handshake (402 Payment Required), translates it into a NightPay `hire-and-pay` call, and resolves the facilitator's obligations. Tests use the public x402 reference facilitator. The adapter must not persist bounty descriptions.
+A small adapter service that receives an x402 v2 handshake (402 + PAYMENT-REQUIRED), translates it into a NightPay `hire-and-pay` call, and resolves the facilitator's obligations. Tests use the Cardano Foundation facilitator or the local `x402/src/facilitator.mjs`. The adapter must not persist bounty descriptions or payment signatures.

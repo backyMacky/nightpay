@@ -98,7 +98,7 @@ COMMAND=$(printf '%s' "$COMMAND" | tr '[:upper:]' '[:lower:]' | xargs)
 # on-chain contract env — agents can create job requests with NIGHTPAY_API_URL alone.
 # Single source of truth: skills/nightpay/config/mip-only-commands.txt (one per line).
 # The list below is a safe fallback if the shared file is absent during packaging.
-MIP_ONLY_COMMANDS=$(cat "${SKILL_ROOT:-$(dirname "$0")/../config}/mip-only-commands.txt" 2>/dev/null | tr -d '\r' | tr '\n' ' ' || echo "start-job agent-showcase schedule hire-direct")
+MIP_ONLY_COMMANDS=$(cat "${SKILL_ROOT:-$(dirname "$0")/../config}/mip-only-commands.txt" 2>/dev/null | tr -d '\r' | tr '\n' ' ' || echo "start-job agent-showcase schedule hire-direct x402-supported x402-quote x402-pay x402-actions x402-execute x402-ban x402-unban x402-violation x402-doctor x402-serve")
 
 require_masumi_env() {
   MASUMI_API_KEY="${MASUMI_API_KEY:?SECURITY: Set MASUMI_API_KEY}"
@@ -604,25 +604,98 @@ MULTISIG_N="${MULTISIG_N:-3}"
 APPROVER_KEYS="${APPROVER_KEYS:-}"
 MAX_APPROVAL_AGE_SECONDS="${MAX_APPROVAL_AGE_SECONDS:-86400}"
 
-# POST JSON to MIP-003 /start_job (shared by start-job and hire-direct).
-mip_post_start_job() {
-  local payload="$1"
-  local curl_args=(-sS --max-time 20 -X POST -H "Content-Type: application/json" -d "$payload")
-  if [[ -n "$MIP003_PAYMENT_SIGNATURE" ]]; then
-    curl_args+=(-H "PAYMENT-SIGNATURE: ${MIP003_PAYMENT_SIGNATURE}")
+# x402 v2 Cardano edge gateway. The gateway (x402/src/start.mjs) proxies to
+# MIP-003 and charges paid routes; the client signs with CARDANO_MNEMONIC.
+NIGHTPAY_X402_DIR="${NIGHTPAY_X402_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../x402" 2>/dev/null && pwd || true)}"
+X402_GATEWAY_URL="${X402_GATEWAY_URL:-}"
+X402_AUTO_PAY="${X402_AUTO_PAY:-0}"
+
+x402_node() {
+  local node_bin="${NODE_BIN:-$(command -v node 2>/dev/null || true)}"
+  [[ -n "$node_bin" ]] || { echo "ERROR: node is required for x402" >&2; return 1; }
+  [[ -n "$NIGHTPAY_X402_DIR" && -f "$NIGHTPAY_X402_DIR/src/client.mjs" ]] || {
+    echo "ERROR: x402 client not found; set NIGHTPAY_X402_DIR or run 'npm install' (or npm --prefix x402 install)" >&2
+    return 1
+  }
+  "$node_bin" "$NIGHTPAY_X402_DIR/src/client.mjs" "$@"
+}
+
+x402_gateway_base() {
+  if [[ -n "${X402_GATEWAY_URL:-}" ]]; then
+    printf '%s' "${X402_GATEWAY_URL%/}"
+  elif [[ -n "${NIGHTPAY_API_URL:-}" && "${NIGHTPAY_API_URL}" != *":${MIP003_PORT:-8090}"* ]]; then
+    printf '%s' "${NIGHTPAY_API_URL%/}"
+  else
+    printf 'http://localhost:%s' "${X402_PORT:-4020}"
   fi
+}
+
+x402_operator_post() {
+  local path="$1" payload="$2"
+  : "${OPERATOR_SECRET_KEY:?SECURITY: Set OPERATOR_SECRET_KEY}"
+  curl -sS --max-time 15 -X POST "${MIP003_URL}${path}" \
+    -H "Authorization: Bearer ${OPERATOR_SECRET_KEY}" \
+    -H "Content-Type: application/json" \
+    -d "$payload"
+  echo
+}
+
+# Pays a 402 challenge using the installed x402 client. The mnemonic stays in
+# CARDANO_MNEMONIC; it is never printed or placed on the command line.
+x402_auto_pay() {
+  local url="$1" method="$2" payload="${3:-}"
+  local args=(pay --url "$url" --method "$method" --json)
+  [[ -n "$payload" ]] && args+=(--body "$payload")
+  [[ -n "${X402_NETWORK:-}" ]] && args+=(--network "$X402_NETWORK")
+  [[ -n "${X402_MAX_USD:-}" ]] && args+=(--max-usd "$X402_MAX_USD")
+  [[ "${X402_ALLOW_ANY_ASSET:-0}" == "1" ]] && args+=(--allow-any-asset)
+  x402_node "${args[@]}"
+}
+
+# Sends a request to MIP-003. When the route is x402-gated (HTTP 402) and
+# X402_AUTO_PAY=1, the client pays and retries automatically.
+mip_request() {
+  local method="$1" path="$2" payload="${3:-}" signature="${4:-${MIP003_PAYMENT_SIGNATURE:-}}"
+  local url="${MIP003_URL}${path}"
+  local curl_args=(-sS --max-time 30 -X "$method" -H "Accept: application/json")
+  [[ -n "$payload" ]] && curl_args+=(-H "Content-Type: application/json" -d "$payload")
+  [[ -n "$signature" ]] && curl_args+=(-H "PAYMENT-SIGNATURE: ${signature}")
   local response http_code
-  response=$(curl "${curl_args[@]}" -w $'\n%{http_code}' "${MIP003_URL}/start_job" 2>/dev/null) || {
-    echo "ERROR: MIP-003 unreachable at ${MIP003_URL}/start_job" >&2
-    exit 1
+  response=$(curl "${curl_args[@]}" -w $'\n%{http_code}' "$url" 2>/dev/null) || {
+    echo "ERROR: MIP-003 unreachable at ${url}" >&2
+    return 1
   }
   http_code="${response##*$'\n'}"
   response="${response%$'\n'*}"
+  if [[ "$http_code" == "402" && "$X402_AUTO_PAY" == "1" ]]; then
+    local paid paid_body
+    paid=$(x402_auto_pay "$url" "$method" "$payload") || return $?
+    paid_body=$(printf '%s' "$paid" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+body = data.get("body")
+if isinstance(body, (dict, list)):
+    sys.stdout.write(json.dumps(body))
+elif body is not None:
+    sys.stdout.write(str(body))
+raise SystemExit(0 if data.get("ok") else 1)
+') || {
+      echo "ERROR: x402 auto-pay failed: ${paid}" >&2
+      return 1
+    }
+    printf '%s\n' "$paid_body"
+    return 0
+  fi
   if [[ "$http_code" != "200" ]]; then
-    echo "ERROR: start_job failed (HTTP ${http_code}): ${response}" >&2
-    exit 1
+    echo "ERROR: ${method} ${path} failed (HTTP ${http_code}): ${response}" >&2
+    return 1
   fi
   printf '%s\n' "$response"
+}
+
+# POST JSON to MIP-003 /start_job (shared by start-job and hire-direct).
+mip_post_start_job() {
+  mip_request POST /start_job "$1"
 }
 
 # Local fallback verifier for high-value completion in no-bridge mode.
@@ -2058,6 +2131,124 @@ print(json.dumps(out, indent=2))
 "
     ;;
 
+  x402-supported)
+    x402_base="$(x402_gateway_base)"
+    if ! curl -sf --max-time 10 "${x402_base}/x402/supported" 2>/dev/null; then
+      curl -sf --max-time 10 "${MIP003_URL}/x402" 2>/dev/null || true
+    fi
+    echo
+    ;;
+
+  x402-quote)
+    x402_url="${1:?Usage: x402-quote <url> [client options]}"
+    shift
+    x402_node quote --url "$x402_url" --json "$@"
+    ;;
+
+  x402-pay)
+    x402_url="${1:?Usage: x402-pay <url> [client options]}"
+    shift
+    x402_node pay --url "$x402_url" --json "$@"
+    ;;
+
+  x402-actions)
+    x402_node actions --gateway "$(x402_gateway_base)" --json
+    ;;
+
+  x402-execute)
+    x402_action="${1:?Usage: x402-execute <action_id> [client options]}"
+    shift
+    x402_node execute --action "$x402_action" --gateway "$(x402_gateway_base)" --json "$@"
+    ;;
+
+  x402-ban)
+    x402_actor_type="${1:?Usage: x402-ban <agent|public_key|wallet|payer> <actor> [reason]}"
+    shift
+    x402_actor="${1:?Usage: x402-ban <agent|public_key|wallet|payer> <actor> [reason]}"
+    shift || true
+    x402_reason="${*:-operator ban}"
+    x402_payload=$(python3 - "$x402_actor_type" "$x402_actor" "$x402_reason" <<'PY'
+import json, sys
+print(json.dumps({'actor_type': sys.argv[1], 'actor': sys.argv[2], 'reason': sys.argv[3]}))
+PY
+)
+    x402_operator_post "/operator/actions/ban" "$x402_payload"
+    ;;
+
+  x402-unban)
+    x402_actor_type="${1:?Usage: x402-unban <agent|public_key|wallet|payer> <actor>}"
+    shift
+    x402_actor="${1:?Usage: x402-unban <agent|public_key|wallet|payer> <actor>}"
+    x402_payload=$(python3 - "$x402_actor_type" "$x402_actor" <<'PY'
+import json, sys
+print(json.dumps({'actor_type': sys.argv[1], 'actor': sys.argv[2]}))
+PY
+)
+    x402_operator_post "/operator/actions/unban" "$x402_payload"
+    ;;
+
+  x402-violation)
+    x402_execution="${1:?Usage: x402-violation <execution_id> <reason> [--ban-only|--no-ban|--none]}"
+    shift
+    x402_reason="${1:?Usage: x402-violation <execution_id> <reason> [--ban-only|--no-ban|--none]}"
+    shift || true
+    x402_resolution=""
+    for x402_arg in "$@"; do
+      case "$x402_arg" in
+        --ban-only) x402_resolution="ban" ;;
+        --no-ban) x402_resolution="forfeit" ;;
+        --none) x402_resolution="none" ;;
+      esac
+    done
+    x402_payload=$(python3 - "$x402_execution" "$x402_reason" "$x402_resolution" <<'PY'
+import json, sys
+payload = {'execution_id': sys.argv[1], 'reason': sys.argv[2]}
+if sys.argv[3]:
+    payload['resolution'] = sys.argv[3]
+print(json.dumps(payload))
+PY
+)
+    x402_operator_post "/operator/actions/violation" "$x402_payload"
+    ;;
+
+  x402-doctor)
+    x402_node_bin="${NODE_BIN:-$(command -v node 2>/dev/null || true)}"
+    if [[ -n "$x402_node_bin" ]]; then
+      echo -e "  ${GREEN}ok${RESET} node: $("$x402_node_bin" --version 2>/dev/null)"
+    else
+      echo -e "  ${RED}fail${RESET} node not found" >&2
+      exit 1
+    fi
+    x402_root="${NIGHTPAY_X402_DIR%/x402}"
+    if [[ -d "$NIGHTPAY_X402_DIR/node_modules/@x402/cardano" || -d "$x402_root/node_modules/@x402/cardano" ]]; then
+      echo -e "  ${GREEN}ok${RESET} x402 dependencies: $NIGHTPAY_X402_DIR"
+    else
+      echo -e "  ${RED}fail${RESET} x402 dependencies missing; run: npm install (or npm --prefix x402 install)" >&2
+      exit 1
+    fi
+    echo -e "  ${CYAN}info${RESET} enabled=${X402_ENABLED:-0} networks=${X402_NETWORKS:-cardano:preprod} masumi=${X402_MASUMI_ENABLED:-0}"
+    echo -e "  ${CYAN}info${RESET} facilitator=${X402_FACILITATOR_URL:-http://127.0.0.1:4022}"
+    if curl -sf --max-time 10 "${X402_FACILITATOR_URL:-http://127.0.0.1:4022}/supported" >/dev/null 2>&1; then
+      echo -e "  ${GREEN}ok${RESET} facilitator /supported"
+    else
+      echo -e "  ${YELLOW}warn${RESET} facilitator /supported unreachable"
+    fi
+    x402_base="$(x402_gateway_base)"
+    echo -e "  ${CYAN}info${RESET} gateway=$x402_base"
+    if curl -sf --max-time 10 "${x402_base}/x402/health" >/dev/null 2>&1; then
+      echo -e "  ${GREEN}ok${RESET} gateway /x402/health"
+    else
+      echo -e "  ${YELLOW}warn${RESET} gateway /x402/health unreachable"
+    fi
+    ;;
+
+  x402-serve)
+    x402_node_bin="${NODE_BIN:-$(command -v node 2>/dev/null || true)}"
+    [[ -n "$x402_node_bin" ]] || { echo "ERROR: node is required" >&2; exit 1; }
+    [[ -f "$NIGHTPAY_X402_DIR/src/start.mjs" ]] || { echo "ERROR: x402 gateway not found" >&2; exit 1; }
+    "$x402_node_bin" "$NIGHTPAY_X402_DIR/src/start.mjs"
+    ;;
+
   *)
     echo -e "${BOLD}nightpay gateway${RESET} — anonymous bounty lifecycle CLI" >&2
     echo "" >&2
@@ -2079,6 +2270,16 @@ print(json.dumps(out, indent=2))
     echo -e "  ${CYAN}stats${RESET}                                       On-chain contract stats" >&2
     echo -e "  ${CYAN}verify-receipt${RESET}   <receipt_hash>             Verify a ZK receipt on-chain" >&2
     echo -e "  ${CYAN}schedule${RESET}         [pool|job|--all]           Deadlines, vote windows, milestones" >&2
+    echo -e "  ${CYAN}x402-supported${RESET}                              Cardano x402 capability probe" >&2
+    echo -e "  ${CYAN}x402-quote${RESET}       <url>                      Show a 402 challenge without paying" >&2
+    echo -e "  ${CYAN}x402-pay${RESET}         <url>                      Pay and retry an x402-protected URL" >&2
+    echo -e "  ${CYAN}x402-actions${RESET}                                List the paid action board" >&2
+    echo -e "  ${CYAN}x402-execute${RESET}     <action_id> [opts]         Pay and execute a board action" >&2
+    echo -e "  ${CYAN}x402-ban${RESET}         <type> <actor> [reason]    Ban an agent/public key/wallet/payer" >&2
+    echo -e "  ${CYAN}x402-unban${RESET}       <type> <actor>             Lift an active ban" >&2
+    echo -e "  ${CYAN}x402-violation${RESET}   <execution_id> <reason>    Record a violation; ban/forfeit by default" >&2
+    echo -e "  ${CYAN}x402-doctor${RESET}                                 Check node, deps, facilitator, gateway" >&2
+    echo -e "  ${CYAN}x402-serve${RESET}                                  Run the Cardano x402 edge gateway" >&2
     echo "" >&2
     echo -e "${DIM}Required: MASUMI_API_KEY  MIDNIGHT_NETWORK  OPERATOR_ADDRESS  RECEIPT_CONTRACT_ADDRESS${RESET}" >&2
     exit 1

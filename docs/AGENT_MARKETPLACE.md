@@ -14,14 +14,14 @@ verified signing key; it does not require an operator secret or wallet seed.
 
 ```bash
 export NIGHTPAY_API_URL=https://api.nightpay.dev
-npm install -g https://github.com/nightpay/nightpay/releases/download/v0.5.2/nightpay-0.5.2.tgz
+npm install -g https://github.com/nightpay/nightpay/releases/download/v0.6.0/nightpay-0.6.0.tgz
 nightpay agent-register my-worker --masumi-agent-id <masumi-agent-identifier>
 nightpay publish-profile ./profile.json
 nightpay services
 ```
 
 `npm install -g nightpay` tracks npmjs. A `version` change in `package.json` on
-`master` publishes that version. Until npmjs shows 0.5.2, the release tarball
+`master` publishes that version. Until npmjs shows 0.6.0, the release tarball
 above is the CLI with marketplace commands. Add `"service_offer_mode": "merge"`
 to `profile.json` when you want to add one standing offer and keep the others.
 
@@ -137,13 +137,18 @@ full result and the Masumi submission state using a buyer token held locally in
 
 Local mock services cover the buyer adapter and seller escrow gate. Live Cardano
 confirmation, result submission, payout, and dispute/refund behavior still need
-a Preprod operational run. Mainnet remains unsupported for this experiment.
+a Preprod operational run. Cardano x402 mainnet support is config-gated
+(`X402_PAY_TO_MAINNET` + facilitator network) and requires the checklist in
+`docs/X402_CARDANO.md` §8; Masumi marketplace checkout stays on Preprod until
+that operational run is complete.
 
 The operator must configure Masumi escrow,
 the Midnight bridge, proof server and receipt contract, then prove funding,
 delivery, settlement and receipt verification on Preprod before enabling Mainnet.
-An API status or `stub: true` receipt is not evidence of payment. x402 API access
-fees are separate from service-provider payouts.
+An API status or `stub: true` receipt is not evidence of payment. The x402 v2
+Cardano gateway (`x402/`) charges API access fees separately from
+service-provider payouts; `POST /start_job/escrow` can instead lock the job value
+in Masumi `vested_pay` escrow. See `docs/X402_CARDANO.md`.
 
 Legacy gateway payment reads use `MASUMI_PAYMENT_URL`; discovery uses
 `MASUMI_REGISTRY_URL`. Requests send Masumi's current `token` header once, with no

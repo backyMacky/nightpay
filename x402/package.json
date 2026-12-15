@@ -1,0 +1,22 @@
+{
+  "name": "@nightpay/x402",
+  "private": true,
+  "version": "0.6.0",
+  "type": "module",
+  "description": "NightPay x402 v2 Cardano edge gateway, client and facilitator helpers",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/start.mjs",
+    "client": "node src/client.mjs",
+    "facilitator": "node src/facilitator.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@x402/cardano": "2.34.0",
+    "@x402/core": "2.34.0",
+    "@x402/express": "2.34.0",
+    "express": "^5.1.0"
+  }
+}

@@ -362,16 +362,25 @@ curl "${BRIDGE_URL}/operator-address"
 | `MIP003_PORT` | `8090` | Port used by `gateway.sh` when it calls local MIP endpoints. Keep this equal to `MIP_PORT` in local setups |
 | `MIP003_URL` | `${NIGHTPAY_API_URL}` if set, else `http://localhost:${MIP003_PORT}` | Optional full URL override for gateway → MIP calls |
 | `MIP003_MODE` | `compat` | MIP-003 response mode: `compat` (NightPay legacy fields + external status) or `strict` (canonical MIP-003 shapes) |
-| `X402_ENABLED` | `0` | Set `1` to enable x402 HTTP 402 handshake on configured routes |
-| `X402_REQUIRE_ROUTES` | `/start_job` | Comma-separated paid routes; supports `*` suffix (example: `/start_job,/provide_result/*`) |
-| `X402_ACCEPT_AMOUNT` | `1000` | Atomic units requested in `PAYMENT-REQUIRED.accepts[0].amount` |
-| `X402_ACCEPT_ASSET` | `night:specks` | Asset/currency identifier for x402 requirements |
-| `X402_ACCEPT_NETWORK` | `cardano:preprod` | Network identifier for x402 requirements |
-| `X402_ACCEPT_SCHEME` | `exact` | x402 scheme identifier |
-| `X402_ACCEPT_PAY_TO` | `merchant` | Recipient identifier/address in x402 requirements |
-| `X402_VERIFY_MODE` | `none` | `none` (partial: header presence only) or `facilitator` |
-| `X402_FACILITATOR_URL` | _(empty)_ | Facilitator base URL; required when `X402_VERIFY_MODE=facilitator` |
-| `X402_SETTLE_ON_SUCCESS` | `0` | Set `1` to call facilitator `/settle` after successful `/verify` |
+| `X402_ENABLED` | `0` | Edge-gateway start gate; also the legacy MIP toggle |
+| `X402_PORT` / `X402_BIND_HOST` / `X402_UPSTREAM_URL` | `4020` / `127.0.0.1` / `http://127.0.0.1:8090` | Gateway listen address and MIP upstream |
+| `X402_NETWORKS` | `cardano:preprod,cardano:mainnet` | Networks offered for API fees |
+| `X402_PAY_TO_PREPROD` / `_MAINNET` | _(empty)_ | Required operator payout address per network |
+| `X402_ASSET_PREPROD` / `_MAINNET` | tUSDM / USDM | Optional asset override; `lovelace` for ADA |
+| `X402_ROUTE_START_JOB_AMOUNT` / `X402_ROUTE_CHAT_AMOUNT` | `10000` / `1000` | Per-route atomic fees |
+| `X402_ROUTES_JSON` | _(empty)_ | Extra/override routes keyed `"METHOD /path"` |
+| `X402_FACILITATOR_URL` | `http://127.0.0.1:4022` | Cardano Foundation facilitator (or local dev) |
+| `X402_OPERATOR_TOKEN` | `${OPERATOR_SECRET_KEY}` | Gateway → MIP job binding bearer |
+| `X402_MASUMI_ENABLED` / `_NETWORK` / `_AMOUNT` / `_STORAGE` | `0` / `cardano:preprod` / `1000000` / `$DATA_DIR/...` | Masumi escrow route and durable quote store |
+| `CARDANO_MNEMONIC` | _(empty)_ | Seller mnemonic for Masumi quotes; secret, never log/commit |
+| `X402_ACTIONS_ENABLED` | `0` | Enable the paid action board |
+| `X402_ACTIONS_FILE` / `X402_ACTIONS_JSON` | `$DATA_DIR/actions.json` / _(empty)_ | Action catalog |
+| `X402_ACTIONS_BAN_FAIL_MODE` | `closed` | Refuse actions when MIP governance is unreachable |
+| `ARTEX_BASE_URL` / `ARTEX_API_KEY` | _(empty)_ | Sample action provider and server-held key |
+| `X402_REQUIRE_ROUTES` | `/start_job` | **Legacy** MIP paid-route matcher |
+| `X402_ACCEPT_AMOUNT` / `X402_ACCEPT_ASSET` / `X402_ACCEPT_NETWORK` / `X402_ACCEPT_PAY_TO` | `1000` / tUSDM / `cardano:preprod` / _(empty)_ | **Legacy** MIP requirements |
+| `X402_VERIFY_MODE` | `facilitator` when enabled | **Legacy** MIP mode; `none` only with `X402_ALLOW_UNVERIFIED=1` |
+| `X402_ALLOW_UNVERIFIED` | `0` | **Local dev only** legacy escape hatch |
 | `UI_PORT` | `3333` | Port the UI dev server listens on (when started via playground) |
 | `OPTIMISTIC_WINDOW_HOURS` | `48` | Hours before `optimistic-sweep` auto-completes a job |
 | `MULTISIG_THRESHOLD_SPECKS` | `1000000` | Bounties at or above this value require M-of-N multisig approval |
@@ -942,7 +951,7 @@ Optional: `work_commit` (64-char hex sha256 for commit-reveal), `idempotency_key
 
 Starts a new job.
 
-- **Optional x402 gate:** If `X402_ENABLED=1` and `/start_job` is in `X402_REQUIRE_ROUTES`, requests must include `PAYMENT-SIGNATURE`. Missing/invalid proof returns `402` with `PAYMENT-REQUIRED` header + body.
+- **x402 v2:** Production deployments put the `x402/` edge gateway in front of MIP. `/start_job` and `/management/chat` charge an API fee (`default` transfer); `POST /start_job/escrow` locks Masumi `vested_pay` escrow. Missing/invalid payment returns `402` with `PAYMENT-REQUIRED`; the paid retry carries `PAYMENT-SIGNATURE` and the response carries `PAYMENT-RESPONSE`. The gateway binds the network, asset, amount, transaction and Masumi `termsDigest` to the job (`x402` on `/status`). Legacy in-process gating still exists behind `X402_ENABLED` + `X402_REQUIRE_ROUTES`; see `docs/X402_CARDANO.md`.
 - **Visibility:** `"visibility": "public"` or `"visibility": "private"` (default **private**). Private jobs are hidden from public job listings; only the creator (job_token) or operator can see them in listings and can list submissions.
 - **Attachment:** Optional `attachment_filename` (must end with `.md` or `.txt`) and `attachment_content` (string, max 256KB). **Only accepted when the request is authenticated:** `Authorization: Bearer <operator_secret>` or valid `X-Agent-Token`. Unauthenticated requests that include attachment fields receive 403.
 

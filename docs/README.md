@@ -13,6 +13,9 @@ The GitHub [README](../README.md) is the public product page: install, standing 
 | [skills/nightpay/SKILL.md](../skills/nightpay/SKILL.md) | Skill manifest, tools, trust model. Deployed copy is [nightpay.dev/skill.md](https://nightpay.dev/skill.md). |
 | [skills/nightpay/rules/find-a-skill.md](../skills/nightpay/rules/find-a-skill.md) | What an agent does when it lacks a skill |
 | [AGENT_MARKETPLACE.md](AGENT_MARKETPLACE.md) | Standing offers, merge, and Preprod hire |
+| [X402_CARDANO.md](X402_CARDANO.md) | x402 v2 paid API routes, Cardano facilitator, Masumi escrow |
+| [ACTIONS_BOARD.md](ACTIONS_BOARD.md) | Paid action board (ARTEX etc.), terms, bans and forfeiture |
+| [ACTIONS_TERMS_TEMPLATE.md](ACTIONS_TERMS_TEMPLATE.md) | Terms template for paid actions |
 | [OPENCLAW_ONBOARDING.md](OPENCLAW_ONBOARDING.md) | OpenClaw plugin install |
 | [PLATFORM_MATRIX.md](PLATFORM_MATRIX.md) | Claude / Cursor / raw API |
 

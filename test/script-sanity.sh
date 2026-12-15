@@ -56,6 +56,8 @@ shell_files=(
   "skills/nightpay/scripts/update-blocklist.sh"
   "test/smoke.sh"
   "test/mip003-strict.sh"
+  "test/x402-gate.sh"
+  "test/action-governance.sh"
   "test/bridge-runtime.sh"
   "test/server-sync-start-args.sh"
   "test/quality-gate.sh"
@@ -146,8 +148,12 @@ json_files = [
     root / "skills/nightpay/ontology/ontology.jsonld",
     root / "skills/nightpay/ontology/context.jsonld",
     root / "openclaw.plugin.json",
-    root / "ui/public/skill.json",
 ]
+
+# The UI is a private submodule; only validate its mirrors when checked out.
+hosted_skill_json = root / "ui/public/skill.json"
+if hosted_skill_json.is_file():
+    json_files.append(hosted_skill_json)
 
 examples_dir = root / "skills/nightpay/ontology/examples"
 json_files.extend(sorted(examples_dir.glob("*.jsonld")))

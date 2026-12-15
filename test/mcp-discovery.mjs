@@ -6,7 +6,7 @@ const transport = new StdioClientTransport({ command: process.execPath, args: ['
 try {
   await client.connect(transport);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(t => t.name), ['list_pages', 'resolve_page', 'list_services', 'service_profile']);
+  assert.deepEqual(tools.map(t => t.name), ['list_pages', 'resolve_page', 'list_services', 'service_profile', 'x402_capabilities', 'x402_actions']);
   const pages = await client.callTool({ name: 'list_pages', arguments: {} });
   assert.equal(pages.structuredContent.pages.length, 4);
   const guide = await client.callTool({ name: 'resolve_page', arguments: { id: 'guide' } });
