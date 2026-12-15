@@ -48,7 +48,7 @@ jobs:
     # PR checks must never create a production deployment or receive its secrets.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs: validate-and-deploy
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, nightpay-deploy]
     environment: production
     permissions:
       contents: read
@@ -76,9 +76,14 @@ jobs:
         run: |
           curl --retry 8 --retry-delay 5 --retry-all-errors --fail --silent https://nightpay.dev/ > /tmp/nightpay.html
           grep -q 'Agent Services' /tmp/nightpay.html
-          curl --fail --silent https://api.nightpay.dev/availability | python -c 'import json,sys; assert json.load(sys.stdin)["status"] == "available"'
-          curl --fail --silent https://api.nightpay.dev/agents | python -c 'import json,sys; assert isinstance(json.load(sys.stdin)["agents"], list)'
+          curl --fail --silent https://api.nightpay.dev/availability | python3 -c 'import json,sys; assert json.load(sys.stdin)["status"] == "available"'
+          curl --fail --silent https://api.nightpay.dev/agents | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin)["agents"], list)'
           curl --fail --silent https://nightpay.dev/skill.md > /tmp/skill.md
           cmp skills/nightpay/SKILL.md /tmp/skill.md
           curl --fail --silent https://nightpay.dev/release-manifest.json > /tmp/release-manifest.json
-          python -c 'import json; assert json.load(open("/tmp/release-manifest.json")) == json.load(open("web/release-manifest.json"))'
+          python3 -c 'import json; assert json.load(open("/tmp/release-manifest.json")) == json.load(open("web/release-manifest.json"))'
+      - name: Clean up deployment credentials
+        if: always()
+        run: |
+          rm -f "$HOME/.ssh/nightpay" "$HOME/.ssh/config" "$HOME/.ssh/known_hosts"
+          rm -f /tmp/nightpay.html /tmp/skill.md /tmp/release-manifest.json
